@@ -1,0 +1,52 @@
+package com.example.data.local
+
+import androidx.room.Dao
+import androidx.room.Insert
+import androidx.room.OnConflictStrategy
+import androidx.room.Query
+import androidx.room.Transaction
+import androidx.room.Update
+import kotlinx.coroutines.flow.Flow
+
+@Dao
+interface MangaCleanerDao {
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertJob(job: CleanJob): Long
+
+    @Update
+    suspend fun updateJob(job: CleanJob)
+
+    @Query("UPDATE clean_jobs SET donePages = :donePages WHERE id = :jobId")
+    suspend fun updateJobDonePages(jobId: Long, donePages: Int)
+
+    @Query("DELETE FROM clean_jobs WHERE id = :jobId")
+    suspend fun deleteJob(jobId: Long)
+
+    @Transaction
+    @Query("SELECT * FROM clean_jobs ORDER BY createdAt DESC")
+    fun observeAllJobsWithPages(): Flow<List<JobWithPages>>
+
+    @Transaction
+    @Query("SELECT * FROM clean_jobs WHERE id = :jobId LIMIT 1")
+    fun observeJobWithPages(jobId: Long): Flow<JobWithPages?>
+
+    @Transaction
+    @Query("SELECT * FROM clean_jobs WHERE id = :jobId LIMIT 1")
+    suspend fun getJobWithPages(jobId: Long): JobWithPages?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertPages(pages: List<PageResult>): List<Long>
+
+    @Update
+    suspend fun updatePage(page: PageResult)
+
+    @Query("SELECT * FROM page_results WHERE id = :pageId LIMIT 1")
+    suspend fun getPageById(pageId: Long): PageResult?
+
+    @Query("SELECT * FROM page_results WHERE id = :pageId LIMIT 1")
+    fun observePageById(pageId: Long): Flow<PageResult?>
+
+    @Query("SELECT * FROM page_results WHERE jobId = :jobId ORDER BY pageIndex ASC, id ASC")
+    suspend fun getPagesForJob(jobId: Long): List<PageResult>
+}

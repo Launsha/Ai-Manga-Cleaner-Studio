@@ -1,0 +1,18 @@
+<resources>
+    <string name="app_name">MangaCleaner</string>
+    <string name="nav_clean">Bersihkan</string>
+    <string name="nav_history">Riwayat</string>
+    <string name="nav_settings">Pengaturan</string>
+    <string name="empty_clean_title">Belum ada halaman manga</string>
+    <string name="empty_clean_desc">Pilih satu atau beberapa halaman manga dari galeri untuk mulai membersihkan teks.</string>
+    <string name="empty_history_title">Riwayat masih kosong</string>
+    <string name="empty_history_desc">Pekerjaan pembersihan yang selesai akan tersimpan di sini secara otomatis.</string>
+    <string name="pick_images">Pilih Gambar</string>
+    <string name="add_images">Tambah Halaman</string>
+    <string name="start_cleaning">Mulai Bersihkan</string>
+    <string name="cancel_batch">Batalkan</string>
+    <string name="retry_failed">Ulangi yang Gagal</string>
+    <string name="mode_bubble_only">Balon Saja</string>
+    <string name="mode_bubble_sfx">Balon + SFX</string>
+    <string name="mode_all_text">Semua Teks</string>
+</resources>

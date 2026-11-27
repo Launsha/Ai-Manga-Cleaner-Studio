@@ -1,0 +1,26 @@
+package com.example.ui.theme
+
+import androidx.compose.ui.graphics.Color
+
+val MangaBackground = Color(0xFF0D0D10)
+val MangaSurface = Color(0xFF17171C)
+val MangaSurfaceVariant = Color(0xFF212128)
+val MangaSurfaceElevated = Color(0xFF292933)
+val MangaPrimary = Color(0xFF7C9CFF)
+val MangaOnPrimary = Color(0xFF09112B)
+val MangaPrimaryContainer = Color(0xFF1D294D)
+val MangaOnPrimaryContainer = Color(0xFFD8E2FF)
+val MangaSecondary = Color(0xFF94A3B8)
+val MangaOnSecondary = Color(0xFF0F172A)
+val MangaSecondaryContainer = Color(0xFF222A38)
+val MangaOnSecondaryContainer = Color(0xFFE2E8F0)
+val MangaError = Color(0xFFEF4444)
+val MangaOnError = Color(0xFFFFFFFF)
+val MangaErrorContainer = Color(0xFF3B1518)
+val MangaOnErrorContainer = Color(0xFFFECACA)
+val MangaSuccess = Color(0xFF22C55E)
+val MangaWarning = Color(0xFFF59E0B)
+val MangaOnBackground = Color(0xFFF4F6FA)
+val MangaOnSurface = Color(0xFFE2E8F0)
+val MangaOnSurfaceVariant = Color(0xFF94A3B8)
+val MangaOutline = Color(0xFF2D303D)

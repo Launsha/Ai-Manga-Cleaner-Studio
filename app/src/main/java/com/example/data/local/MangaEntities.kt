@@ -1,0 +1,54 @@
+package com.example.data.local
+
+import androidx.room.Embedded
+import androidx.room.Entity
+import androidx.room.ForeignKey
+import androidx.room.Index
+import androidx.room.PrimaryKey
+import androidx.room.Relation
+import com.example.data.model.CleanMode
+import com.example.data.model.PageStatus
+
+@Entity(tableName = "clean_jobs")
+data class CleanJob(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0L,
+    val createdAt: Long = System.currentTimeMillis(),
+    val mode: String = CleanMode.BUBBLE_ONLY.name,
+    val totalPages: Int,
+    val donePages: Int = 0
+)
+
+@Entity(
+    tableName = "page_results",
+    foreignKeys = [
+        ForeignKey(
+            entity = CleanJob::class,
+            parentColumns = ["id"],
+            childColumns = ["jobId"],
+            onDelete = ForeignKey.CASCADE
+        )
+    ],
+    indices = [Index("jobId")]
+)
+data class PageResult(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0L,
+    val jobId: Long,
+    val originalUri: String,
+    val originalLocalPath: String = "",
+    val resultPath: String? = null,
+    val status: String = PageStatus.PENDING.name,
+    val errorMessage: String? = null,
+    val blocksJson: String? = null,
+    val imageWidth: Int = 0,
+    val imageHeight: Int = 0,
+    val pageIndex: Int = 0
+)
+
+data class JobWithPages(
+    @Embedded val job: CleanJob,
+    @Relation(
+        parentColumn = "id",
+        entityColumn = "jobId"
+    )
+    val pages: List<PageResult>
+)

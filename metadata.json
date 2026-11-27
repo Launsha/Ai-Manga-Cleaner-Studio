@@ -1,0 +1,6 @@
+{
+  "name": "MangaCleaner",
+  "description": "Hapus teks dari halaman manga secara otomatis untuk persiapan translasi, mendukung mode batch dan inpainting AI.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
