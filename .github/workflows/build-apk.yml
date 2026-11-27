@@ -19,9 +19,6 @@ jobs:
         with:
           packages: ''
 
-      - name: Tampilkan struktur repo
-        run: find . -maxdepth 3 -not -path './.git*' | head -80
-
       - name: Cari folder proyek
         id: find
         run: |
@@ -34,6 +31,14 @@ jobs:
             echo "dir=$(dirname "${S:-./x}")" >> "$GITHUB_OUTPUT"
             echo "wrapper=no" >> "$GITHUB_OUTPUT"
           fi
+
+      - name: Buat debug.keystore
+        working-directory: ${{ steps.find.outputs.dir }}
+        run: |
+          keytool -genkeypair -keystore debug.keystore \
+            -storepass android -keypass android \
+            -alias androiddebugkey -keyalg RSA -keysize 2048 \
+            -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
 
       - name: Build APK
         working-directory: ${{ steps.find.outputs.dir }}
