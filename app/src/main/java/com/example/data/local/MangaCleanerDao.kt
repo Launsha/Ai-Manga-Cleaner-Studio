@@ -20,6 +20,9 @@ interface MangaCleanerDao {
     @Query("UPDATE clean_jobs SET donePages = :donePages WHERE id = :jobId")
     suspend fun updateJobDonePages(jobId: Long, donePages: Int)
 
+    @Query("UPDATE clean_jobs SET readerLastPageIndex = :pageIndex, readerLastScrollOffset = :scrollOffset WHERE id = :jobId")
+    suspend fun updateJobReaderScrollPosition(jobId: Long, pageIndex: Int, scrollOffset: Int)
+
     @Query("DELETE FROM clean_jobs WHERE id = :jobId")
     suspend fun deleteJob(jobId: Long)
 

@@ -179,6 +179,14 @@ class MangaCleanerViewModel(application: Application) : AndroidViewModel(applica
 
     fun observePage(pageId: Long) = repository.observePage(pageId)
 
+    fun observeJob(jobId: Long) = repository.observeJob(jobId)
+
+    fun saveReaderScrollPosition(jobId: Long, pageIndex: Int, scrollOffset: Int) {
+        viewModelScope.launch {
+            repository.saveReaderScrollPosition(jobId, pageIndex, scrollOffset)
+        }
+    }
+
     fun parseBlocks(page: PageResult?): List<DetectedTextBlock> {
         return repository.processor.deserializeBlocks(page?.blocksJson)
     }

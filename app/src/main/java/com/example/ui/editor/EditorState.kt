@@ -5,13 +5,26 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import com.example.data.model.BlockRegionType
+import com.example.data.model.DetectedTextBlock
 import com.example.data.model.OcrBlock
 import com.example.data.model.TextAlignOption
 import com.example.data.model.TextLayer
 import com.example.domain.pipeline.MangaTextExporter
 import java.util.UUID
+import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.roundToInt
+
+data class NormalizedTargetRect(
+    val left: Float,
+    val top: Float,
+    val right: Float,
+    val bottom: Float
+) {
+    val centerX: Float get() = (left + right) / 2f
+    val centerY: Float get() = (top + bottom) / 2f
+}
 
 class EditorController(
     initialLayers: List<TextLayer>,
@@ -19,6 +32,7 @@ class EditorController(
 ) {
     companion object {
         private const val MAX_HISTORY_STEPS = 40
+        private const val NUDGE_MERGE_WINDOW_MS = 1000L
     }
 
     var layers by mutableStateOf(initialLayers)
@@ -40,6 +54,9 @@ class EditorController(
         get() = layers.firstOrNull { it.id == selectedLayerId }
 
     private var gestureSnapshotTaken = false
+    private var precisionHoldActive = false
+    private var lastNudgeTimestampMs = 0L
+    private var lastNudgeLayerId: String? = null
 
     fun syncFromExternalIfEmpty(externalLayers: List<TextLayer>) {
         if (layers.isEmpty() && undoStack.isEmpty() && externalLayers.isNotEmpty()) {
@@ -49,7 +66,16 @@ class EditorController(
     }
 
     fun selectLayer(id: String?) {
-        selectedLayerId = id
+        if (selectedLayerId != id) {
+            resetNudgeMergeWindow()
+            selectedLayerId = id
+        }
+    }
+
+    private fun resetNudgeMergeWindow() {
+        precisionHoldActive = false
+        lastNudgeTimestampMs = 0L
+        lastNudgeLayerId = null
     }
 
     private fun pushSnapshot(snapshot: List<TextLayer>) {
@@ -67,6 +93,7 @@ class EditorController(
     }
 
     fun beginGestureMutation() {
+        resetNudgeMergeWindow()
         if (!gestureSnapshotTaken) {
             pushSnapshot(layers)
             gestureSnapshotTaken = true
@@ -80,12 +107,130 @@ class EditorController(
         }
     }
 
+    fun beginPrecisionHold() {
+        val id = selectedLayerId ?: return
+        val now = System.currentTimeMillis()
+        if (!precisionHoldActive) {
+            val shouldPushNew = (now - lastNudgeTimestampMs > NUDGE_MERGE_WINDOW_MS) ||
+                lastNudgeLayerId != id
+            if (shouldPushNew) {
+                pushSnapshot(layers)
+            }
+            precisionHoldActive = true
+            lastNudgeLayerId = id
+            lastNudgeTimestampMs = now
+        }
+    }
+
+    fun applyPrecisionUpdate(transform: (TextLayer) -> TextLayer) {
+        val id = selectedLayerId ?: return
+        val now = System.currentTimeMillis()
+        if (!precisionHoldActive) {
+            val shouldPushNew = (now - lastNudgeTimestampMs > NUDGE_MERGE_WINDOW_MS) ||
+                lastNudgeLayerId != id
+            if (shouldPushNew) {
+                pushSnapshot(layers)
+            }
+        }
+        layers = layers.map { if (it.id == id) transform(it) else it }
+        lastNudgeLayerId = id
+        lastNudgeTimestampMs = now
+    }
+
+    fun endPrecisionHold() {
+        if (precisionHoldActive) {
+            precisionHoldActive = false
+            lastNudgeTimestampMs = System.currentTimeMillis()
+            onPersistLayers(layers)
+        }
+    }
+
+    fun nudgeSelectedBy(dxRel: Float, dyRel: Float) {
+        applyPrecisionUpdate { cur ->
+            cur.copy(
+                x = (cur.x + dxRel).coerceIn(-0.1f, 0.95f),
+                y = (cur.y + dyRel).coerceIn(-0.1f, 0.95f)
+            )
+        }
+    }
+
+    fun resizeSelectedBy(dWidthRel: Float, dHeightRel: Float) {
+        applyPrecisionUpdate { cur ->
+            cur.copy(
+                width = (cur.width + dWidthRel).coerceIn(0.04f, 1.1f),
+                height = (cur.height + dHeightRel).coerceIn(0.04f, 1.1f)
+            )
+        }
+    }
+
+    fun centerSelectedInNearestTarget(
+        ocrBlocks: List<OcrBlock>,
+        detectedBlocks: List<DetectedTextBlock>,
+        imageWidthPx: Int,
+        imageHeightPx: Int,
+        enclosingBubbleRect: NormalizedTargetRect? = null
+    ): Boolean {
+        val cur = selectedLayer ?: return false
+        val effW = imageWidthPx.takeIf { it > 0 }?.toFloat() ?: 1000f
+        val effH = imageHeightPx.takeIf { it > 0 }?.toFloat() ?: 1000f
+
+        val curCenterX = cur.x + cur.width / 2f
+        val curCenterY = cur.y + cur.height / 2f
+
+        val candidates = buildList {
+            ocrBlocks.forEach { block ->
+                add(NormalizedTargetRect(block.left, block.top, block.right, block.bottom))
+            }
+            detectedBlocks
+                .filter { it.regionType == BlockRegionType.INSIDE_BUBBLE }
+                .forEach { block ->
+                    add(
+                        NormalizedTargetRect(
+                            left = block.left / effW,
+                            top = block.top / effH,
+                            right = block.right / effW,
+                            bottom = block.bottom / effH
+                        )
+                    )
+                }
+            if (enclosingBubbleRect != null) {
+                add(enclosingBubbleRect)
+            }
+        }
+
+        val nearest = if (enclosingBubbleRect != null) {
+            // If a probed bubble encloses the current box center, prefer the tightest match or nearest OCR block
+            val nearestBlock = candidates
+                .filter { it != enclosingBubbleRect }
+                .minByOrNull { hypot(it.centerX - curCenterX, it.centerY - curCenterY) }
+            val blockDist = nearestBlock?.let { hypot(it.centerX - curCenterX, it.centerY - curCenterY) } ?: Float.MAX_VALUE
+            if (blockDist < 0.14f) nearestBlock else enclosingBubbleRect
+        } else {
+            candidates.minByOrNull { hypot(it.centerX - curCenterX, it.centerY - curCenterY) }
+        }
+
+        val targetX = if (nearest != null) {
+            (nearest.centerX - cur.width / 2f).coerceIn(0f, (1f - cur.width).coerceAtLeast(0f))
+        } else {
+            (0.5f - cur.width / 2f).coerceIn(0f, (1f - cur.width).coerceAtLeast(0f))
+        }
+        val targetY = if (nearest != null) {
+            (nearest.centerY - cur.height / 2f).coerceIn(0f, (1f - cur.height).coerceAtLeast(0f))
+        } else {
+            cur.y
+        }
+
+        updateSelectedLayer { it.copy(x = targetX, y = targetY) }
+        return nearest != null
+    }
+
     fun applyGestureUpdate(transform: (TextLayer) -> TextLayer) {
         val id = selectedLayerId ?: return
         layers = layers.map { if (it.id == id) transform(it) else it }
     }
 
     fun commitMutation(newLayers: List<TextLayer>, newSelectedId: String? = selectedLayerId) {
+        resetNudgeMergeWindow()
         pushSnapshot(layers)
         layers = newLayers
         selectedLayerId = newSelectedId
@@ -171,6 +316,7 @@ class EditorController(
     }
 
     fun undo() {
+        resetNudgeMergeWindow()
         if (undoStack.isEmpty()) return
         redoStack.addLast(layers)
         layers = undoStack.removeLast()
@@ -182,6 +328,7 @@ class EditorController(
     }
 
     fun redo() {
+        resetNudgeMergeWindow()
         if (redoStack.isEmpty()) return
         undoStack.addLast(layers)
         layers = redoStack.removeLast()

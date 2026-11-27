@@ -111,7 +111,7 @@ object MangaTextExporter {
         }
     }
 
-    private fun drawLayersOntoBitmap(
+    fun drawLayersOntoBitmap(
         bitmap: Bitmap,
         layers: List<TextLayer>,
         fontManager: EditorFontManager

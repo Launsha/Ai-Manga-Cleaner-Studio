@@ -27,11 +27,13 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.automirrored.filled.Redo
 import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.filled.Add
@@ -56,6 +58,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -83,19 +86,27 @@ import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import com.example.data.local.PageResult
+import com.example.data.model.DetectedTextBlock
 import com.example.data.model.OcrBlock
 import com.example.data.model.TextAlignOption
 import com.example.data.model.TextLayer
+import com.example.domain.pipeline.BitmapUtils
 import com.example.ui.editor.EditTextLayerDialog
 import com.example.ui.editor.EditorBottomToolbar
 import com.example.ui.editor.EditorFontManager
 import com.example.ui.editor.EditorFontOption
 import com.example.ui.editor.FontPickerDialog
+import com.example.ui.editor.NormalizedTargetRect
+import com.example.ui.editor.PrecisionMovePanel
 import com.example.ui.editor.rememberEditorController
 import com.example.ui.theme.MangaBackground
 import com.example.ui.theme.MangaPrimary
+import com.example.ui.theme.MangaPrimaryContainer
 import com.example.ui.theme.MangaSurface
 import com.example.ui.theme.MangaSurfaceVariant
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -109,6 +120,7 @@ fun EditorScreen(
     page: PageResult?,
     initialLayers: List<TextLayer>,
     ocrBlocks: List<OcrBlock>,
+    detectedBlocks: List<DetectedTextBlock>,
     fonts: List<EditorFontOption>,
     googleFontNotice: String?,
     fontManager: EditorFontManager,
@@ -117,8 +129,10 @@ fun EditorScreen(
     onImportFont: (Uri, (EditorFontOption) -> Unit) -> Unit,
     onExportCurrentPage: (PageResult, List<TextLayer>) -> Unit,
     onExportAllEditedPages: (Long) -> Unit,
+    onOpenReader: (jobId: Long, pageId: Long) -> Unit,
     onBack: () -> Unit
 ) {
+    val scope = rememberCoroutineScope()
     val pageId = page?.id ?: -1L
     val controller = rememberEditorController(
         pageId = pageId,
@@ -175,148 +189,206 @@ fun EditorScreen(
             .windowInsetsPadding(WindowInsets.statusBars)
             .windowInsetsPadding(WindowInsets.navigationBars)
     ) {
-        // Top App Bar
-        Row(
+        // Top App Bar (2-row layout prevents crowding on narrow screens)
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .background(MangaSurface)
-                .padding(horizontal = 4.dp, vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                IconButton(
-                    onClick = {
-                        controller.flushSave()
-                        onBack()
-                    },
-                    modifier = Modifier
-                        .minimumInteractiveComponentSize()
-                        .testTag("editor_back_button")
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 4.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.weight(1f)
                 ) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                        contentDescription = "Kembali",
-                        tint = MaterialTheme.colorScheme.onSurface
-                    )
-                }
-                Column {
-                    Text(
-                        text = if (page != null) "Editor Hal. ${page.pageIndex + 1}" else "Editor Teks",
-                        style = MaterialTheme.typography.titleMedium,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-                    Text(
-                        text = "${controller.layers.size} layer teks",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-            }
-
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                IconButton(
-                    onClick = { controller.undo() },
-                    enabled = controller.canUndo,
-                    modifier = Modifier
-                        .minimumInteractiveComponentSize()
-                        .testTag("editor_undo_button")
-                ) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Filled.Undo,
-                        contentDescription = "Urungkan",
-                        tint = if (controller.canUndo) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f)
-                    )
-                }
-
-                IconButton(
-                    onClick = { controller.redo() },
-                    enabled = controller.canRedo,
-                    modifier = Modifier
-                        .minimumInteractiveComponentSize()
-                        .testTag("editor_redo_button")
-                ) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Filled.Redo,
-                        contentDescription = "Ulangi",
-                        tint = if (controller.canRedo) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f)
-                    )
-                }
-
-                IconButton(
-                    onClick = { showLayers = !showLayers },
-                    modifier = Modifier
-                        .minimumInteractiveComponentSize()
-                        .testTag("editor_toggle_layers_button")
-                ) {
-                    Icon(
-                        imageVector = if (showLayers) Icons.Filled.Visibility else Icons.Filled.VisibilityOff,
-                        contentDescription = if (showLayers) "Sembunyikan layer" else "Tampilkan layer",
-                        tint = if (showLayers) MangaPrimary else MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-
-                IconButton(
-                    onClick = {
-                        val added = controller.addEmptyLayer(defaultFontKey)
-                        editingDialogLayer = added
-                    },
-                    modifier = Modifier
-                        .minimumInteractiveComponentSize()
-                        .testTag("editor_add_box_button")
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.Add,
-                        contentDescription = "Tambah kotak teks",
-                        tint = MangaPrimary
-                    )
-                }
-
-                Box {
                     IconButton(
-                        onClick = { showExportMenu = true },
-                        enabled = !isExporting && page != null,
+                        onClick = {
+                            controller.flushSave()
+                            onBack()
+                        },
                         modifier = Modifier
                             .minimumInteractiveComponentSize()
-                            .testTag("editor_export_button")
+                            .testTag("editor_back_button")
                     ) {
-                        if (isExporting) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(20.dp),
-                                strokeWidth = 2.dp,
-                                color = MangaPrimary
-                            )
-                        } else {
-                            Icon(
-                                imageVector = Icons.Filled.Download,
-                                contentDescription = "Ekspor gambar terjemahan",
-                                tint = MangaPrimary
-                            )
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                            contentDescription = "Kembali",
+                            tint = MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+                    Column {
+                        Text(
+                            text = if (page != null) "Editor Hal. ${page.pageIndex + 1}" else "Editor Teks",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            text = "${controller.layers.size} layer teks",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    if (page != null) {
+                        Surface(
+                            color = MangaPrimaryContainer,
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable {
+                                    controller.flushSave()
+                                    onOpenReader(page.jobId, page.id)
+                                }
+                                .testTag("editor_read_button")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Filled.MenuBook,
+                                    contentDescription = "Baca dalam mode webtoon",
+                                    tint = MangaPrimary,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Text(
+                                    text = "Baca",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MangaPrimary
+                                )
+                            }
                         }
                     }
 
-                    DropdownMenu(
-                        expanded = showExportMenu,
-                        onDismissRequest = { showExportMenu = false }
+                    Box {
+                        IconButton(
+                            onClick = { showExportMenu = true },
+                            enabled = !isExporting && page != null,
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .testTag("editor_export_button")
+                        ) {
+                            if (isExporting) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(20.dp),
+                                    strokeWidth = 2.dp,
+                                    color = MangaPrimary
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = Icons.Filled.Download,
+                                    contentDescription = "Ekspor gambar terjemahan",
+                                    tint = MangaPrimary
+                                )
+                            }
+                        }
+
+                        DropdownMenu(
+                            expanded = showExportMenu,
+                            onDismissRequest = { showExportMenu = false }
+                        ) {
+                            DropdownMenuItem(
+                                text = { Text("Ekspor Halaman Ini") },
+                                onClick = {
+                                    showExportMenu = false
+                                    if (page != null) {
+                                        onExportCurrentPage(page, controller.layers)
+                                    }
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Ekspor Semua Halaman Diedit") },
+                                onClick = {
+                                    showExportMenu = false
+                                    if (page != null) {
+                                        controller.flushSave()
+                                        onExportAllEditedPages(page.jobId)
+                                    }
+                                }
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Secondary Quick Action Strip (Undo / Redo / Layers / Add)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(MangaSurfaceVariant.copy(alpha = 0.45f))
+                    .padding(horizontal = 8.dp, vertical = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(
+                        onClick = { controller.undo() },
+                        enabled = controller.canUndo,
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("editor_undo_button")
                     ) {
-                        DropdownMenuItem(
-                            text = { Text("Ekspor Halaman Ini") },
-                            onClick = {
-                                showExportMenu = false
-                                if (page != null) {
-                                    onExportCurrentPage(page, controller.layers)
-                                }
-                            }
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.Undo,
+                            contentDescription = "Urungkan",
+                            tint = if (controller.canUndo) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f)
                         )
-                        DropdownMenuItem(
-                            text = { Text("Ekspor Semua Halaman Diedit") },
-                            onClick = {
-                                showExportMenu = false
-                                if (page != null) {
-                                    controller.flushSave()
-                                    onExportAllEditedPages(page.jobId)
-                                }
-                            }
+                    }
+
+                    IconButton(
+                        onClick = { controller.redo() },
+                        enabled = controller.canRedo,
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("editor_redo_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.Redo,
+                            contentDescription = "Ulangi",
+                            tint = if (controller.canRedo) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f)
+                        )
+                    }
+                }
+
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(
+                        onClick = { showLayers = !showLayers },
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("editor_toggle_layers_button")
+                    ) {
+                        Icon(
+                            imageVector = if (showLayers) Icons.Filled.Visibility else Icons.Filled.VisibilityOff,
+                            contentDescription = if (showLayers) "Sembunyikan layer" else "Tampilkan layer",
+                            tint = if (showLayers) MangaPrimary else MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+
+                    IconButton(
+                        onClick = {
+                            val added = controller.addEmptyLayer(defaultFontKey)
+                            editingDialogLayer = added
+                        },
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("editor_add_box_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Add,
+                            contentDescription = "Tambah kotak teks",
+                            tint = MangaPrimary
                         )
                     }
                 }
@@ -547,6 +619,44 @@ fun EditorScreen(
                         )
                     }
                 }
+            }
+
+            // Floating Precision Move Control (bottom-right above bottom toolbar)
+            val activeSelected = controller.selectedLayer
+            if (activeSelected != null && showLayers) {
+                PrecisionMovePanel(
+                    selectedLayer = activeSelected,
+                    imageWidthPx = page.imageWidth,
+                    imageHeightPx = page.imageHeight,
+                    renderedWidthPx = renderedW * zoomScale,
+                    containerWidthPx = containerW,
+                    containerHeightPx = containerH,
+                    onBeginHold = { controller.beginPrecisionHold() },
+                    onEndHold = { controller.endPrecisionHold() },
+                    onNudge = { dxRel, dyRel -> controller.nudgeSelectedBy(dxRel, dyRel) },
+                    onResizeStep = { dwRel, dhRel -> controller.resizeSelectedBy(dwRel, dhRel) },
+                    onCenterInTarget = {
+                        val cx = activeSelected.x + activeSelected.width / 2f
+                        val cy = activeSelected.y + activeSelected.height / 2f
+                        scope.launch {
+                            val bubbleRect = withContext(Dispatchers.Default) {
+                                BitmapUtils.findEnclosingLightBubbleNormalized(imagePath, cx, cy)?.let {
+                                    NormalizedTargetRect(it[0], it[1], it[2], it[3])
+                                }
+                            }
+                            controller.centerSelectedInNearestTarget(
+                                ocrBlocks = ocrBlocks,
+                                detectedBlocks = detectedBlocks,
+                                imageWidthPx = page.imageWidth,
+                                imageHeightPx = page.imageHeight,
+                                enclosingBubbleRect = bubbleRect
+                            )
+                        }
+                    },
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(10.dp)
+                )
             }
         }
 

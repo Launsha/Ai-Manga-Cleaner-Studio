@@ -22,6 +22,7 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.EditNote
 import androidx.compose.material.icons.filled.History
@@ -68,6 +69,7 @@ fun HistoryScreen(
     jobs: List<JobWithPages>,
     onOpenCompare: (Long) -> Unit,
     onOpenEditor: (Long) -> Unit,
+    onOpenReader: (Long) -> Unit,
     onLoadInCleaner: (JobWithPages) -> Unit,
     onRetryJob: (Long) -> Unit,
     onSaveAllPages: (List<PageResult>) -> Unit,
@@ -123,6 +125,7 @@ fun HistoryScreen(
                         formattedDate = dateFormatter.format(Date(jobWithPages.job.createdAt)),
                         onOpenCompare = onOpenCompare,
                         onOpenEditor = onOpenEditor,
+                        onOpenReader = { onOpenReader(jobWithPages.job.id) },
                         onLoadInCleaner = { onLoadInCleaner(jobWithPages) },
                         onRetryJob = { onRetryJob(jobWithPages.job.id) },
                         onSaveAll = { onSaveAllPages(jobWithPages.pages) },
@@ -142,6 +145,7 @@ private fun HistoryJobCard(
     formattedDate: String,
     onOpenCompare: (Long) -> Unit,
     onOpenEditor: (Long) -> Unit,
+    onOpenReader: () -> Unit,
     onLoadInCleaner: () -> Unit,
     onRetryJob: () -> Unit,
     onSaveAll: () -> Unit,
@@ -266,6 +270,17 @@ private fun HistoryJobCard(
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             if (firstDonePage != null) {
+                FilledTonalButton(
+                    onClick = onOpenReader,
+                    modifier = Modifier
+                        .height(48.dp)
+                        .testTag("history_read_${jobWithPages.job.id}"),
+                    shape = RoundedCornerShape(10.dp)
+                ) {
+                    Icon(Icons.AutoMirrored.Filled.MenuBook, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Baca", style = MaterialTheme.typography.labelMedium)
+                }
                 FilledTonalButton(
                     onClick = { onOpenEditor(firstDonePage.id) },
                     modifier = Modifier

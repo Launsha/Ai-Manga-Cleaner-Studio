@@ -211,6 +211,123 @@ object BitmapUtils {
         throw ImageOpenException(IOException("Memori tidak cukup untuk membuka file gambar", lastOom))
     }
 
+    fun decodeForReader(
+        filePath: String,
+        mutableNeeded: Boolean,
+        maxLongSide: Int = 1600
+    ): Bitmap {
+        val file = File(filePath)
+        if (!file.exists()) {
+            throw ImageOpenException(FileNotFoundException("File gambar lokal tidak ditemukan: $filePath"))
+        }
+
+        val cappedMax = maxLongSide.coerceIn(720, HARD_MAX_LONG_SIDE)
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(filePath, bounds)
+        val w = bounds.outWidth.coerceAtLeast(1)
+        val h = bounds.outHeight.coerceAtLeast(1)
+
+        var sampleSize = calculateInSampleSize(w, h, cappedMax)
+        var config = if (mutableNeeded) {
+            chooseBitmapConfig(w, h, sampleSize)
+        } else {
+            // Prefer RGB_565 when we don't need alpha/canvas mutations to halve RAM on 2GB devices
+            Bitmap.Config.RGB_565
+        }
+        var lastOom: OutOfMemoryError? = null
+
+        for (attempt in 0 until 4) {
+            val opts = BitmapFactory.Options().apply {
+                inMutable = mutableNeeded
+                inSampleSize = sampleSize
+                inPreferredConfig = config
+            }
+            try {
+                val bmp = BitmapFactory.decodeFile(filePath, opts)
+                    ?: throw ImageOpenException(IOException("BitmapFactory.decodeFile mengembalikan null"))
+                if (mutableNeeded && !bmp.isMutable) {
+                    val copy = bmp.copy(config, true)
+                    bmp.recycle()
+                    return copy
+                }
+                return bmp
+            } catch (oom: OutOfMemoryError) {
+                lastOom = oom
+                System.gc()
+                if (config == Bitmap.Config.ARGB_8888) {
+                    config = Bitmap.Config.RGB_565
+                } else {
+                    sampleSize *= 2
+                }
+            } catch (e: SecurityException) {
+                throw ImageOpenException(e)
+            } catch (e: IOException) {
+                throw ImageOpenException(e)
+            }
+        }
+        throw ImageOpenException(IOException("Memori tidak cukup untuk merender halaman pembaca", lastOom))
+    }
+
+    fun findEnclosingLightBubbleNormalized(
+        filePath: String,
+        centerXNorm: Float,
+        centerYNorm: Float
+    ): FloatArray? {
+        val file = File(filePath)
+        if (!file.exists()) return null
+
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(filePath, bounds)
+        val rawW = bounds.outWidth
+        val rawH = bounds.outHeight
+        if (rawW <= 0 || rawH <= 0) return null
+
+        val opts = BitmapFactory.Options().apply {
+            inSampleSize = calculateInSampleSize(rawW, rawH, 512)
+            inPreferredConfig = Bitmap.Config.RGB_565
+        }
+        val bmp = runCatching { BitmapFactory.decodeFile(filePath, opts) }.getOrNull() ?: return null
+        try {
+            val w = bmp.width
+            val h = bmp.height
+            val cx = (centerXNorm * w).roundToInt().coerceIn(0, w - 1)
+            val cy = (centerYNorm * h).roundToInt().coerceIn(0, h - 1)
+
+            fun isLight(x: Int, y: Int): Boolean {
+                val px = bmp.getPixel(x, y)
+                val r = android.graphics.Color.red(px)
+                val g = android.graphics.Color.green(px)
+                val b = android.graphics.Color.blue(px)
+                val lum = (0.299f * r + 0.587f * g + 0.114f * b)
+                return lum >= 205f
+            }
+
+            if (!isLight(cx, cy)) return null
+
+            var left = cx
+            while (left > 0 && isLight(left - 1, cy) && (cx - left) < w * 0.45f) left--
+            var right = cx
+            while (right < w - 1 && isLight(right + 1, cy) && (right - cx) < w * 0.45f) right++
+            var top = cy
+            while (top > 0 && isLight(cx, top - 1) && (cy - top) < h * 0.45f) top--
+            var bottom = cy
+            while (bottom < h - 1 && isLight(cx, bottom + 1) && (bottom - cy) < h * 0.45f) bottom++
+
+            val bw = right - left
+            val bh = bottom - top
+            if (bw < 8 || bh < 8 || bw > w * 0.85f || bh > h * 0.85f) return null
+
+            return floatArrayOf(
+                left.toFloat() / w.toFloat(),
+                top.toFloat() / h.toFloat(),
+                right.toFloat() / w.toFloat(),
+                bottom.toFloat() / h.toFloat()
+            )
+        } finally {
+            bmp.recycle()
+        }
+    }
+
     private fun chooseBitmapConfig(width: Int, height: Int, sampleSize: Int): Bitmap.Config {
         val runtime = Runtime.getRuntime()
         val usedMem = runtime.totalMemory() - runtime.freeMemory()

@@ -60,6 +60,7 @@ import com.example.ui.screens.CleanScreen
 import com.example.ui.screens.CompareScreen
 import com.example.ui.screens.EditorScreen
 import com.example.ui.screens.HistoryScreen
+import com.example.ui.screens.ReaderScreen
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.theme.MangaBackground
 import com.example.ui.theme.MangaCleanerTheme
@@ -74,9 +75,14 @@ object Routes {
     const val SETTINGS = "pengaturan"
     const val COMPARE = "bandingkan/{pageId}"
     const val EDITOR = "editor/{pageId}"
+    const val READER = "baca/{jobId}?pageId={pageId}"
 
     fun compareRoute(pageId: Long) = "bandingkan/$pageId"
     fun editorRoute(pageId: Long) = "editor/$pageId"
+    fun readerRoute(jobId: Long, pageId: Long? = null): String {
+        val focus = pageId ?: -1L
+        return "baca/$jobId?pageId=$focus"
+    }
 }
 
 private data class BottomNavTab(
@@ -157,7 +163,8 @@ fun MangaCleanerApp(
     val currentDestination = navBackStackEntry?.destination
     val isFullScreenRoute =
         currentDestination?.route?.startsWith("bandingkan") == true ||
-            currentDestination?.route?.startsWith("editor") == true
+            currentDestination?.route?.startsWith("editor") == true ||
+            currentDestination?.route?.startsWith("baca") == true
 
     val sharePage: (List<String>) -> Unit = { paths ->
         val intent = viewModel.buildShareIntent(paths)
@@ -308,6 +315,9 @@ fun MangaCleanerApp(
                             onOpenEditor = { pageId ->
                                 navController.navigate(Routes.editorRoute(pageId))
                             },
+                            onOpenReader = { jobId ->
+                                navController.navigate(Routes.readerRoute(jobId))
+                            },
                             onLoadInCleaner = { job ->
                                 viewModel.openJobInCleaner(job)
                                 navController.navigate(Routes.CLEAN) {
@@ -380,12 +390,14 @@ fun MangaCleanerApp(
                         val pageFlow = remember(pageId) { viewModel.observePage(pageId) }
                         val page by pageFlow.collectAsStateWithLifecycle(initialValue = null)
                         val ocrBlocks = remember(page?.ocrBlocksJson) { viewModel.parseOcrBlocks(page) }
+                        val detectedBlocks = remember(page?.blocksJson) { viewModel.parseBlocks(page) }
                         val initialLayers = remember(page?.id) { viewModel.parseTextLayers(page) }
 
                         EditorScreen(
                             page = page,
                             initialLayers = initialLayers,
                             ocrBlocks = ocrBlocks,
+                            detectedBlocks = detectedBlocks,
                             fonts = editorFonts,
                             googleFontNotice = googleFontNotice,
                             fontManager = viewModel.fontManager,
@@ -394,6 +406,34 @@ fun MangaCleanerApp(
                             onImportFont = viewModel::importCustomFont,
                             onExportCurrentPage = viewModel::exportTranslatedPage,
                             onExportAllEditedPages = viewModel::exportAllEditedPagesInJob,
+                            onOpenReader = { jobId, focusPageId ->
+                                navController.navigate(Routes.readerRoute(jobId, focusPageId))
+                            },
+                            onBack = { navController.popBackStack() }
+                        )
+                    }
+
+                    composable(
+                        route = Routes.READER,
+                        arguments = listOf(
+                            navArgument("jobId") { type = NavType.LongType },
+                            navArgument("pageId") {
+                                type = NavType.LongType
+                                defaultValue = -1L
+                            }
+                        )
+                    ) { backStackEntry ->
+                        val jobId = backStackEntry.arguments?.getLong("jobId") ?: -1L
+                        val focusPageId = backStackEntry.arguments?.getLong("pageId")?.takeIf { it > 0L }
+                        val jobFlow = remember(jobId) { viewModel.observeJob(jobId) }
+                        val jobWithPages by jobFlow.collectAsStateWithLifecycle(initialValue = null)
+
+                        ReaderScreen(
+                            jobWithPages = jobWithPages,
+                            initialFocusPageId = focusPageId,
+                            fontManager = viewModel.fontManager,
+                            parseLayers = { p -> viewModel.parseTextLayers(p) },
+                            onSaveScrollPosition = viewModel::saveReaderScrollPosition,
                             onBack = { navController.popBackStack() }
                         )
                     }

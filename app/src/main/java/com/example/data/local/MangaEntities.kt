@@ -15,7 +15,9 @@ data class CleanJob(
     val createdAt: Long = System.currentTimeMillis(),
     val mode: String = CleanMode.BUBBLE_ONLY.name,
     val totalPages: Int,
-    val donePages: Int = 0
+    val donePages: Int = 0,
+    val readerLastPageIndex: Int = 0,
+    val readerLastScrollOffset: Int = 0
 )
 
 @Entity(

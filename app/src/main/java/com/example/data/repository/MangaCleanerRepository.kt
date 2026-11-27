@@ -359,6 +359,16 @@ class MangaCleanerRepository(
         }
     }
 
+    suspend fun saveReaderScrollPosition(jobId: Long, pageIndex: Int, scrollOffset: Int) {
+        withContext(Dispatchers.IO) {
+            dao.updateJobReaderScrollPosition(
+                jobId = jobId,
+                pageIndex = pageIndex.coerceAtLeast(0),
+                scrollOffset = scrollOffset.coerceAtLeast(0)
+            )
+        }
+    }
+
     suspend fun getPagesForJob(jobId: Long): List<PageResult> = withContext(Dispatchers.IO) {
         dao.getPagesForJob(jobId)
     }
