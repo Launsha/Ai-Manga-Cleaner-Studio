@@ -12,10 +12,15 @@ import com.example.data.local.PageResult
 import com.example.data.local.SettingsRepository
 import com.example.data.model.CleanMode
 import com.example.data.model.DetectedTextBlock
+import com.example.data.model.OcrBlock
 import com.example.data.model.PageStatus
+import com.example.data.model.TextLayer
 import com.example.data.repository.BatchQueueState
 import com.example.data.repository.MangaCleanerRepository
 import com.example.domain.pipeline.BitmapUtils
+import com.example.domain.pipeline.MangaTextExporter
+import com.example.ui.editor.EditorFontManager
+import com.example.ui.editor.EditorFontOption
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -38,6 +43,13 @@ class MangaCleanerViewModel(application: Application) : AndroidViewModel(applica
     private val database = MangaCleanerDatabase.getInstance(application)
     private val settingsRepository = SettingsRepository(application)
     private val repository = MangaCleanerRepository(application, database.mangaCleanerDao())
+    val fontManager = EditorFontManager(application)
+
+    init {
+        viewModelScope.launch {
+            fontManager.loadAndVerifyFonts()
+        }
+    }
 
     val settings: StateFlow<AppSettings> = settingsRepository.settingsFlow
         .stateIn(
@@ -85,6 +97,12 @@ class MangaCleanerViewModel(application: Application) : AndroidViewModel(applica
 
     private val _uiMessages = MutableSharedFlow<String>(extraBufferCapacity = 8)
     val uiMessages: SharedFlow<String> = _uiMessages.asSharedFlow()
+
+    private val _isExportingTranslation = MutableStateFlow(false)
+    val isExportingTranslation: StateFlow<Boolean> = _isExportingTranslation.asStateFlow()
+
+    val editorFonts: StateFlow<List<EditorFontOption>> = fontManager.fonts
+    val googleFontNotice: StateFlow<String?> = fontManager.googleFontNotice
 
     fun setMode(mode: CleanMode) {
         _selectedMode.value = mode
@@ -163,6 +181,88 @@ class MangaCleanerViewModel(application: Application) : AndroidViewModel(applica
 
     fun parseBlocks(page: PageResult?): List<DetectedTextBlock> {
         return repository.processor.deserializeBlocks(page?.blocksJson)
+    }
+
+    fun parseOcrBlocks(page: PageResult?): List<OcrBlock> {
+        return repository.processor.deserializeOcrBlocks(page?.ocrBlocksJson)
+    }
+
+    fun parseTextLayers(page: PageResult?): List<TextLayer> {
+        return repository.processor.deserializeTextLayers(page?.textLayersJson)
+    }
+
+    fun serializeTextLayers(layers: List<TextLayer>): String {
+        return repository.processor.serializeTextLayers(layers)
+    }
+
+    fun autosaveTextLayers(pageId: Long, layers: List<TextLayer>) {
+        viewModelScope.launch {
+            repository.saveTextLayers(pageId, repository.processor.serializeTextLayers(layers))
+        }
+    }
+
+    fun importCustomFont(uri: Uri, onImported: (EditorFontOption) -> Unit = {}) {
+        viewModelScope.launch {
+            val result = fontManager.importFontFromUri(uri)
+            result.onSuccess { option ->
+                _uiMessages.tryEmit("Font '${option.displayName}' berhasil diimpor.")
+                onImported(option)
+            }.onFailure { err ->
+                _uiMessages.tryEmit(err.localizedMessage ?: "Gagal mengimpor file font.")
+            }
+        }
+    }
+
+    fun exportTranslatedPage(page: PageResult, layers: List<TextLayer>) {
+        if (_isExportingTranslation.value) return
+        viewModelScope.launch {
+            _isExportingTranslation.value = true
+            repository.saveTextLayers(page.id, repository.processor.serializeTextLayers(layers))
+            val result = MangaTextExporter.exportPagesSequentially(
+                context = getApplication(),
+                pagesWithLayers = listOf(page to layers),
+                fontManager = fontManager
+            )
+            _isExportingTranslation.value = false
+            result.onSuccess { paths ->
+                val target = paths.firstOrNull() ?: "Pictures/MangaCleaner/Translated"
+                _uiMessages.tryEmit("Terjemahan diekspor ke $target")
+            }.onFailure { err ->
+                _uiMessages.tryEmit(err.localizedMessage ?: "Gagal mengekspor halaman terjemahan.")
+            }
+        }
+    }
+
+    fun exportAllEditedPagesInJob(jobId: Long) {
+        if (_isExportingTranslation.value) return
+        viewModelScope.launch {
+            _isExportingTranslation.value = true
+            val jobPages = repository.getPagesForJob(jobId)
+                .sortedBy { it.pageIndex }
+                .filter { it.status == PageStatus.DONE.name }
+                .mapNotNull { page ->
+                    val layers = repository.processor.deserializeTextLayers(page.textLayersJson)
+                    if (layers.isNotEmpty()) page to layers else null
+                }
+
+            if (jobPages.isEmpty()) {
+                _isExportingTranslation.value = false
+                _uiMessages.tryEmit("Belum ada halaman dengan layer teks terjemahan untuk diekspor.")
+                return@launch
+            }
+
+            val result = MangaTextExporter.exportPagesSequentially(
+                context = getApplication(),
+                pagesWithLayers = jobPages,
+                fontManager = fontManager
+            )
+            _isExportingTranslation.value = false
+            result.onSuccess { paths ->
+                _uiMessages.tryEmit("${paths.size} halaman terjemahan diekspor ke Pictures/MangaCleaner/Translated.")
+            }.onFailure { err ->
+                _uiMessages.tryEmit(err.localizedMessage ?: "Gagal mengekspor halaman terjemahan.")
+            }
+        }
     }
 
     fun toggleTextBlock(pageId: Long, blockId: String) {

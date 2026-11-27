@@ -58,6 +58,7 @@ import androidx.navigation.navArgument
 import com.example.ui.MangaCleanerViewModel
 import com.example.ui.screens.CleanScreen
 import com.example.ui.screens.CompareScreen
+import com.example.ui.screens.EditorScreen
 import com.example.ui.screens.HistoryScreen
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.theme.MangaBackground
@@ -72,8 +73,10 @@ object Routes {
     const val HISTORY = "riwayat"
     const val SETTINGS = "pengaturan"
     const val COMPARE = "bandingkan/{pageId}"
+    const val EDITOR = "editor/{pageId}"
 
     fun compareRoute(pageId: Long) = "bandingkan/$pageId"
+    fun editorRoute(pageId: Long) = "editor/$pageId"
 }
 
 private data class BottomNavTab(
@@ -114,6 +117,9 @@ fun MangaCleanerApp(
     val historyJobs by viewModel.historyJobs.collectAsStateWithLifecycle()
     val isRecomposingBlock by viewModel.isRecomposingBlock.collectAsStateWithLifecycle()
     val resultVersion by viewModel.resultVersion.collectAsStateWithLifecycle()
+    val editorFonts by viewModel.editorFonts.collectAsStateWithLifecycle()
+    val googleFontNotice by viewModel.googleFontNotice.collectAsStateWithLifecycle()
+    val isExportingTranslation by viewModel.isExportingTranslation.collectAsStateWithLifecycle()
 
     LaunchedEffect(Unit) {
         viewModel.uiMessages.collect { msg ->
@@ -149,7 +155,9 @@ fun MangaCleanerApp(
 
     val navBackStackEntry by navController.currentBackStackEntryAsState()
     val currentDestination = navBackStackEntry?.destination
-    val isCompareRoute = currentDestination?.route?.startsWith("bandingkan") == true
+    val isFullScreenRoute =
+        currentDestination?.route?.startsWith("bandingkan") == true ||
+            currentDestination?.route?.startsWith("editor") == true
 
     val sharePage: (List<String>) -> Unit = { paths ->
         val intent = viewModel.buildShareIntent(paths)
@@ -159,15 +167,15 @@ fun MangaCleanerApp(
     }
 
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-        val useRail = maxWidth >= 600.dp && !isCompareRoute
+        val useRail = maxWidth >= 600.dp && !isFullScreenRoute
 
         Scaffold(
             modifier = Modifier.fillMaxSize(),
             containerColor = MaterialTheme.colorScheme.background,
-            contentWindowInsets = if (isCompareRoute) WindowInsets(0) else WindowInsets.statusBars,
+            contentWindowInsets = if (isFullScreenRoute) WindowInsets(0) else WindowInsets.statusBars,
             snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
             bottomBar = {
-                if (!useRail && !isCompareRoute) {
+                if (!useRail && !isFullScreenRoute) {
                     NavigationBar(
                         containerColor = MangaSurface,
                         windowInsets = WindowInsets.navigationBars
@@ -271,6 +279,9 @@ fun MangaCleanerApp(
                             onOpenCompare = { pageId ->
                                 navController.navigate(Routes.compareRoute(pageId))
                             },
+                            onOpenEditor = { pageId ->
+                                navController.navigate(Routes.editorRoute(pageId))
+                            },
                             onSavePage = viewModel::savePageToGallery,
                             onSharePage = { page ->
                                 page.resultPath?.let { sharePage(listOf(it)) }
@@ -294,6 +305,9 @@ fun MangaCleanerApp(
                             onOpenCompare = { pageId ->
                                 navController.navigate(Routes.compareRoute(pageId))
                             },
+                            onOpenEditor = { pageId ->
+                                navController.navigate(Routes.editorRoute(pageId))
+                            },
                             onLoadInCleaner = { job ->
                                 viewModel.openJobInCleaner(job)
                                 navController.navigate(Routes.CLEAN) {
@@ -315,6 +329,7 @@ fun MangaCleanerApp(
                                 }
                             },
                             onSaveAllPages = viewModel::saveJobPagesToGallery,
+                            onExportTranslatedJob = viewModel::exportAllEditedPagesInJob,
                             onDeleteJob = viewModel::deleteJob
                         )
                     }
@@ -346,10 +361,39 @@ fun MangaCleanerApp(
                             onToggleBlock = { blockId ->
                                 if (pageId > 0) viewModel.toggleTextBlock(pageId, blockId)
                             },
+                            onOpenEditor = { targetPageId ->
+                                navController.navigate(Routes.editorRoute(targetPageId))
+                            },
                             onSave = viewModel::savePageToGallery,
                             onShare = { p ->
                                 p.resultPath?.let { sharePage(listOf(it)) }
                             },
+                            onBack = { navController.popBackStack() }
+                        )
+                    }
+
+                    composable(
+                        route = Routes.EDITOR,
+                        arguments = listOf(navArgument("pageId") { type = NavType.LongType })
+                    ) { backStackEntry ->
+                        val pageId = backStackEntry.arguments?.getLong("pageId") ?: -1L
+                        val pageFlow = remember(pageId) { viewModel.observePage(pageId) }
+                        val page by pageFlow.collectAsStateWithLifecycle(initialValue = null)
+                        val ocrBlocks = remember(page?.ocrBlocksJson) { viewModel.parseOcrBlocks(page) }
+                        val initialLayers = remember(page?.id) { viewModel.parseTextLayers(page) }
+
+                        EditorScreen(
+                            page = page,
+                            initialLayers = initialLayers,
+                            ocrBlocks = ocrBlocks,
+                            fonts = editorFonts,
+                            googleFontNotice = googleFontNotice,
+                            fontManager = viewModel.fontManager,
+                            isExporting = isExportingTranslation,
+                            onPersistLayers = viewModel::autosaveTextLayers,
+                            onImportFont = viewModel::importCustomFont,
+                            onExportCurrentPage = viewModel::exportTranslatedPage,
+                            onExportAllEditedPages = viewModel::exportAllEditedPagesInJob,
                             onBack = { navController.popBackStack() }
                         )
                     }

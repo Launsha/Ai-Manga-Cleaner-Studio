@@ -41,6 +41,9 @@ interface MangaCleanerDao {
     @Update
     suspend fun updatePage(page: PageResult)
 
+    @Query("UPDATE page_results SET textLayersJson = :textLayersJson WHERE id = :pageId")
+    suspend fun updatePageTextLayers(pageId: Long, textLayersJson: String)
+
     @Query("SELECT * FROM page_results WHERE id = :pageId LIMIT 1")
     suspend fun getPageById(pageId: Long): PageResult?
 

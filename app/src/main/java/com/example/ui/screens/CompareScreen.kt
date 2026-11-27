@@ -30,6 +30,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.CompareArrows
+import androidx.compose.material.icons.filled.EditNote
 import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material.icons.filled.LayersClear
 import androidx.compose.material.icons.filled.SaveAlt
@@ -86,6 +87,7 @@ fun CompareScreen(
     isRecomposing: Boolean,
     resultVersion: Long,
     onToggleBlock: (String) -> Unit,
+    onOpenEditor: (Long) -> Unit,
     onSave: (PageResult) -> Unit,
     onShare: (PageResult) -> Unit,
     onBack: () -> Unit
@@ -426,7 +428,7 @@ fun CompareScreen(
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Button(
                     onClick = { onSave(page) },
@@ -437,8 +439,20 @@ fun CompareScreen(
                     shape = RoundedCornerShape(12.dp)
                 ) {
                     Icon(Icons.Filled.SaveAlt, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("Simpan PNG")
+                    Spacer(Modifier.width(4.dp))
+                    Text("Simpan", maxLines = 1, softWrap = false)
+                }
+                FilledTonalButton(
+                    onClick = { onOpenEditor(page.id) },
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(48.dp)
+                        .testTag("compare_edit_text_button"),
+                    shape = RoundedCornerShape(12.dp)
+                ) {
+                    Icon(Icons.Filled.EditNote, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("Edit Teks", maxLines = 1, softWrap = false)
                 }
                 FilledTonalButton(
                     onClick = { onShare(page) },
@@ -449,8 +463,8 @@ fun CompareScreen(
                     shape = RoundedCornerShape(12.dp)
                 ) {
                     Icon(Icons.Filled.Share, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("Bagikan")
+                    Spacer(Modifier.width(4.dp))
+                    Text("Bagikan", maxLines = 1, softWrap = false)
                 }
             }
         }

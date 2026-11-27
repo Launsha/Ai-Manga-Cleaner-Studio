@@ -5,6 +5,8 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -21,6 +23,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.EditNote
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.SaveAlt
@@ -64,9 +67,11 @@ import java.util.Locale
 fun HistoryScreen(
     jobs: List<JobWithPages>,
     onOpenCompare: (Long) -> Unit,
+    onOpenEditor: (Long) -> Unit,
     onLoadInCleaner: (JobWithPages) -> Unit,
     onRetryJob: (Long) -> Unit,
     onSaveAllPages: (List<PageResult>) -> Unit,
+    onExportTranslatedJob: (Long) -> Unit,
     onDeleteJob: (Long) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -117,9 +122,11 @@ fun HistoryScreen(
                         jobWithPages = jobWithPages,
                         formattedDate = dateFormatter.format(Date(jobWithPages.job.createdAt)),
                         onOpenCompare = onOpenCompare,
+                        onOpenEditor = onOpenEditor,
                         onLoadInCleaner = { onLoadInCleaner(jobWithPages) },
                         onRetryJob = { onRetryJob(jobWithPages.job.id) },
                         onSaveAll = { onSaveAllPages(jobWithPages.pages) },
+                        onExportTranslated = { onExportTranslatedJob(jobWithPages.job.id) },
                         onDelete = { onDeleteJob(jobWithPages.job.id) }
                     )
                 }
@@ -128,20 +135,25 @@ fun HistoryScreen(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun HistoryJobCard(
     jobWithPages: JobWithPages,
     formattedDate: String,
     onOpenCompare: (Long) -> Unit,
+    onOpenEditor: (Long) -> Unit,
     onLoadInCleaner: () -> Unit,
     onRetryJob: () -> Unit,
     onSaveAll: () -> Unit,
+    onExportTranslated: () -> Unit,
     onDelete: () -> Unit
 ) {
     val pages = jobWithPages.pages.sortedBy { it.pageIndex }
     val mode = CleanMode.fromName(jobWithPages.job.mode)
     val doneCount = pages.count { it.status == PageStatus.DONE.name }
     val failedCount = pages.count { it.status == PageStatus.FAILED.name }
+    val firstDonePage = pages.firstOrNull { it.status == PageStatus.DONE.name && !it.resultPath.isNullOrBlank() }
+    val hasEditedLayers = pages.any { it.textLayersJson.isNotBlank() && it.textLayersJson != "[]" }
 
     Column(
         modifier = Modifier
@@ -248,15 +260,41 @@ private fun HistoryJobCard(
             }
         }
 
-        Row(
+        FlowRow(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
+            if (firstDonePage != null) {
+                FilledTonalButton(
+                    onClick = { onOpenEditor(firstDonePage.id) },
+                    modifier = Modifier
+                        .height(48.dp)
+                        .testTag("history_edit_text_${jobWithPages.job.id}"),
+                    shape = RoundedCornerShape(10.dp)
+                ) {
+                    Icon(Icons.Filled.EditNote, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Edit Teks", style = MaterialTheme.typography.labelMedium)
+                }
+            }
+            if (hasEditedLayers) {
+                FilledTonalButton(
+                    onClick = onExportTranslated,
+                    modifier = Modifier
+                        .height(48.dp)
+                        .testTag("history_export_translated_${jobWithPages.job.id}"),
+                    shape = RoundedCornerShape(10.dp)
+                ) {
+                    Icon(Icons.Filled.SaveAlt, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Ekspor Teks", style = MaterialTheme.typography.labelMedium)
+                }
+            }
             if (doneCount > 0) {
                 FilledTonalButton(
                     onClick = onSaveAll,
-                    modifier = Modifier.height(44.dp),
+                    modifier = Modifier.height(48.dp),
                     shape = RoundedCornerShape(10.dp)
                 ) {
                     Icon(Icons.Filled.SaveAlt, contentDescription = null, modifier = Modifier.size(16.dp))
@@ -267,7 +305,7 @@ private fun HistoryJobCard(
             if (failedCount > 0) {
                 FilledTonalButton(
                     onClick = onRetryJob,
-                    modifier = Modifier.height(44.dp),
+                    modifier = Modifier.height(48.dp),
                     shape = RoundedCornerShape(10.dp)
                 ) {
                     Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
@@ -275,7 +313,6 @@ private fun HistoryJobCard(
                     Text("Ulangi Gagal", style = MaterialTheme.typography.labelMedium)
                 }
             }
-            Spacer(Modifier.weight(1f))
             TextButton(
                 onClick = onLoadInCleaner,
                 modifier = Modifier.minimumInteractiveComponentSize()

@@ -40,6 +40,8 @@ data class PageResult(
     val status: String = PageStatus.PENDING.name,
     val errorMessage: String? = null,
     val blocksJson: String? = null,
+    val textLayersJson: String = "[]",
+    val ocrBlocksJson: String = "[]",
     val imageWidth: Int = 0,
     val imageHeight: Int = 0,
     val pageIndex: Int = 0

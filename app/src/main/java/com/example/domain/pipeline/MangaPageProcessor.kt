@@ -11,7 +11,9 @@ import com.example.data.local.AppSettings
 import com.example.data.model.BlockRegionType
 import com.example.data.model.CleanMode
 import com.example.data.model.DetectedTextBlock
+import com.example.data.model.OcrBlock
 import com.example.data.model.RectBox
+import com.example.data.model.TextLayer
 import com.example.data.remote.GeminiInpaintClient
 import com.squareup.moshi.Moshi
 import com.squareup.moshi.Types
@@ -29,7 +31,8 @@ data class ProcessedPageOutput(
     val width: Int,
     val height: Int,
     val blocks: List<DetectedTextBlock>,
-    val blocksJson: String
+    val blocksJson: String,
+    val ocrBlocksJson: String
 )
 
 class MangaPageProcessor(
@@ -41,6 +44,10 @@ class MangaPageProcessor(
     private val moshi = Moshi.Builder().addLast(KotlinJsonAdapterFactory()).build()
     private val blockListType = Types.newParameterizedType(List::class.java, DetectedTextBlock::class.java)
     private val blockAdapter = moshi.adapter<List<DetectedTextBlock>>(blockListType)
+    private val ocrListType = Types.newParameterizedType(List::class.java, OcrBlock::class.java)
+    private val ocrAdapter = moshi.adapter<List<OcrBlock>>(ocrListType)
+    private val layerListType = Types.newParameterizedType(List::class.java, TextLayer::class.java)
+    private val layerAdapter = moshi.adapter<List<TextLayer>>(layerListType)
 
     fun serializeBlocks(blocks: List<DetectedTextBlock>): String =
         blockAdapter.toJson(blocks)
@@ -48,6 +55,22 @@ class MangaPageProcessor(
     fun deserializeBlocks(json: String?): List<DetectedTextBlock> {
         if (json.isNullOrBlank()) return emptyList()
         return runCatching { blockAdapter.fromJson(json).orEmpty() }.getOrDefault(emptyList())
+    }
+
+    fun serializeOcrBlocks(blocks: List<OcrBlock>): String =
+        ocrAdapter.toJson(blocks)
+
+    fun deserializeOcrBlocks(json: String?): List<OcrBlock> {
+        if (json.isNullOrBlank()) return emptyList()
+        return runCatching { ocrAdapter.fromJson(json).orEmpty() }.getOrDefault(emptyList())
+    }
+
+    fun serializeTextLayers(layers: List<TextLayer>): String =
+        layerAdapter.toJson(layers)
+
+    fun deserializeTextLayers(json: String?): List<TextLayer> {
+        if (json.isNullOrBlank()) return emptyList()
+        return runCatching { layerAdapter.fromJson(json).orEmpty() }.getOrDefault(emptyList())
     }
 
     suspend fun processPage(
@@ -157,13 +180,27 @@ class MangaPageProcessor(
             val resultFile = File(cleanedDir, "clean_${pageId}.png")
             BitmapUtils.saveBitmapAsPng(workingBitmap, resultFile)
 
+            val ocrBlocks = updatedBlocks.map { block ->
+                val imgW = width.toFloat().coerceAtLeast(1f)
+                val imgH = height.toFloat().coerceAtLeast(1f)
+                OcrBlock(
+                    id = block.id,
+                    text = block.text,
+                    left = (block.left / imgW).coerceIn(0f, 1f),
+                    top = (block.top / imgH).coerceIn(0f, 1f),
+                    right = (block.right / imgW).coerceIn(0f, 1f),
+                    bottom = (block.bottom / imgH).coerceIn(0f, 1f)
+                )
+            }
+
             return ProcessedPageOutput(
                 originalLocalPath = originalFile.absolutePath,
                 resultPath = resultFile.absolutePath,
                 width = width,
                 height = height,
                 blocks = updatedBlocks,
-                blocksJson = serializeBlocks(updatedBlocks)
+                blocksJson = serializeBlocks(updatedBlocks),
+                ocrBlocksJson = serializeOcrBlocks(ocrBlocks)
             )
         } finally {
             workingBitmap.recycle()

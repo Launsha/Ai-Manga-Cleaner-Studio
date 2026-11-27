@@ -35,6 +35,7 @@ import androidx.compose.material.icons.filled.AutoFixHigh
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Compare
+import androidx.compose.material.icons.filled.EditNote
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
@@ -109,6 +110,7 @@ fun CleanScreen(
     onRetryFailed: () -> Unit,
     onClearQueue: () -> Unit,
     onOpenCompare: (Long) -> Unit,
+    onOpenEditor: (Long) -> Unit,
     onSavePage: (PageResult) -> Unit,
     onSharePage: (PageResult) -> Unit,
     onSaveAllDone: (List<PageResult>) -> Unit,
@@ -211,6 +213,7 @@ fun CleanScreen(
                         blocks = blocks,
                         resultVersion = resultVersion,
                         onClickCompare = { onOpenCompare(page.id) },
+                        onEditText = { onOpenEditor(page.id) },
                         onSave = { onSavePage(page) },
                         onShare = { onSharePage(page) }
                     )
@@ -652,6 +655,7 @@ private fun PageQueueItemCard(
     blocks: List<DetectedTextBlock>,
     resultVersion: Long,
     onClickCompare: () -> Unit,
+    onEditText: () -> Unit,
     onSave: () -> Unit,
     onShare: () -> Unit
 ) {
@@ -774,17 +778,31 @@ private fun PageQueueItemCard(
 
         if (isDone) {
             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                IconButton(
-                    onClick = onClickCompare,
-                    modifier = Modifier
-                        .minimumInteractiveComponentSize()
-                        .testTag("compare_page_${page.id}")
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.Compare,
-                        contentDescription = "Bandingkan Sebelum dan Sesudah",
-                        tint = MangaPrimary
-                    )
+                Row {
+                    IconButton(
+                        onClick = onClickCompare,
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("compare_page_${page.id}")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Compare,
+                            contentDescription = "Bandingkan Sebelum dan Sesudah",
+                            tint = MangaPrimary
+                        )
+                    }
+                    IconButton(
+                        onClick = onEditText,
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("edit_text_page_${page.id}")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.EditNote,
+                            contentDescription = "Edit Teks",
+                            tint = MangaPrimary
+                        )
+                    }
                 }
                 Row {
                     IconButton(

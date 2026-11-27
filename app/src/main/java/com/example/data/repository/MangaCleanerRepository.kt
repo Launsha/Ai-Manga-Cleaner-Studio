@@ -252,6 +252,7 @@ class MangaCleanerRepository(
                                 status = PageStatus.DONE.name,
                                 errorMessage = null,
                                 blocksJson = output.blocksJson,
+                                ocrBlocksJson = output.ocrBlocksJson,
                                 imageWidth = output.width,
                                 imageHeight = output.height
                             )
@@ -350,6 +351,16 @@ class MangaCleanerRepository(
     fun cancelBatch() {
         activeBatchJob?.cancel()
         activeBatchJob = null
+    }
+
+    suspend fun saveTextLayers(pageId: Long, textLayersJson: String) {
+        withContext(Dispatchers.IO) {
+            dao.updatePageTextLayers(pageId, textLayersJson)
+        }
+    }
+
+    suspend fun getPagesForJob(jobId: Long): List<PageResult> = withContext(Dispatchers.IO) {
+        dao.getPagesForJob(jobId)
     }
 
     suspend fun toggleBlockAndRecompose(
