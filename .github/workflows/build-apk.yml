@@ -19,11 +19,33 @@ jobs:
         with:
           packages: ''
 
-      - run: chmod +x gradlew
+      - name: Tampilkan struktur repo
+        run: find . -maxdepth 3 -not -path './.git*' | head -80
 
-      - run: ./gradlew assembleDebug
+      - name: Cari folder proyek
+        id: find
+        run: |
+          G=$(find . -maxdepth 3 -name gradlew | head -n 1)
+          if [ -n "$G" ]; then
+            echo "dir=$(dirname "$G")" >> "$GITHUB_OUTPUT"
+            echo "wrapper=yes" >> "$GITHUB_OUTPUT"
+          else
+            S=$(find . -maxdepth 3 \( -name settings.gradle.kts -o -name settings.gradle \) | head -n 1)
+            echo "dir=$(dirname "${S:-./x}")" >> "$GITHUB_OUTPUT"
+            echo "wrapper=no" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Build APK
+        working-directory: ${{ steps.find.outputs.dir }}
+        run: |
+          if [ "${{ steps.find.outputs.wrapper }}" = "yes" ]; then
+            chmod +x gradlew
+            ./gradlew assembleDebug
+          else
+            gradle assembleDebug
+          fi
 
       - uses: actions/upload-artifact@v4
         with:
           name: app-debug
-          path: app/build/outputs/apk/debug/app-debug.apk
+          path: "**/build/outputs/apk/debug/*.apk"
