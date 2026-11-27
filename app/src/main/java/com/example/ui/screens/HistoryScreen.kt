@@ -1,6 +1,5 @@
 package com.example.ui.screens
 
-import android.net.Uri
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -209,10 +208,11 @@ private fun HistoryJobCard(
             items(pages, key = { it.id }) { page ->
                 val status = runCatching { PageStatus.valueOf(page.status) }.getOrDefault(PageStatus.PENDING)
                 val isDone = status == PageStatus.DONE && !page.resultPath.isNullOrBlank()
-                val model: Any = when {
+                val model: File? = when {
                     isDone && File(page.resultPath!!).exists() -> File(page.resultPath)
                     page.originalLocalPath.isNotBlank() && File(page.originalLocalPath).exists() -> File(page.originalLocalPath)
-                    else -> Uri.parse(page.originalUri)
+                    !page.cachedInputPath.isNullOrBlank() && File(page.cachedInputPath).exists() -> File(page.cachedInputPath)
+                    else -> null
                 }
 
                 Box(
@@ -220,14 +220,24 @@ private fun HistoryJobCard(
                         .size(width = 78.dp, height = 104.dp)
                         .clip(RoundedCornerShape(10.dp))
                         .background(MangaSurfaceVariant)
-                        .pressScaleClickable(enabled = isDone) { onOpenCompare(page.id) }
+                        .pressScaleClickable(enabled = isDone) { onOpenCompare(page.id) },
+                    contentAlignment = Alignment.Center
                 ) {
-                    AsyncImage(
-                        model = model,
-                        contentDescription = "Halaman ${page.pageIndex + 1}",
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize()
-                    )
+                    if (model != null) {
+                        AsyncImage(
+                            model = model,
+                            contentDescription = "Halaman ${page.pageIndex + 1}",
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    } else {
+                        Icon(
+                            imageVector = Icons.Filled.History,
+                            contentDescription = "Pratinjau tidak tersedia",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(22.dp)
+                        )
+                    }
                     StatusPill(
                         status = status,
                         modifier = Modifier

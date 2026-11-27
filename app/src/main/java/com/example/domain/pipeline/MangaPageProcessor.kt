@@ -7,7 +7,6 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Rect
-import android.net.Uri
 import com.example.data.local.AppSettings
 import com.example.data.model.BlockRegionType
 import com.example.data.model.CleanMode
@@ -18,6 +17,8 @@ import com.squareup.moshi.Moshi
 import com.squareup.moshi.Types
 import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
 import java.io.File
+import java.io.FileNotFoundException
+import java.io.IOException
 import java.util.UUID
 import kotlin.math.max
 import kotlin.math.min
@@ -51,7 +52,7 @@ class MangaPageProcessor(
 
     suspend fun processPage(
         pageId: Long,
-        sourceUri: Uri,
+        cachedInputPath: String?,
         existingOriginalLocalPath: String?,
         mode: CleanMode,
         settings: AppSettings,
@@ -64,10 +65,18 @@ class MangaPageProcessor(
         val originalFile = if (!existingOriginalLocalPath.isNullOrBlank() && File(existingOriginalLocalPath).exists()) {
             File(existingOriginalLocalPath)
         } else {
+            val localCachePath = cachedInputPath?.takeIf { it.isNotBlank() }
+                ?: throw ImageOpenException(
+                    FileNotFoundException("Path file cache lokal kosong")
+                )
             val target = File(importedDir, "orig_${pageId}_${System.currentTimeMillis()}.png")
-            val decoded = BitmapUtils.decodeAndDownscaleFromUri(context, sourceUri, settings.maxImageSize)
+            val decoded = BitmapUtils.decodeAndDownscaleFromFile(localCachePath, settings.maxImageSize)
             try {
                 BitmapUtils.saveBitmapAsPng(decoded, target)
+            } catch (e: SecurityException) {
+                throw ImageOpenException(e)
+            } catch (e: IOException) {
+                throw ImageOpenException(e)
             } finally {
                 decoded.recycle()
             }

@@ -92,7 +92,7 @@ class MangaCleanerViewModel(application: Application) : AndroidViewModel(applica
 
     fun onImagesPicked(uris: List<Uri>) {
         if (uris.isEmpty()) return
-        viewModelScope.launch {
+        viewModelScope.launch(Dispatchers.IO) {
             val currentJobId = batchState.value.activeJobId
             val isRunning = batchState.value.isRunning
             val activeHasOnlyPending = activeJob.value?.pages?.all {

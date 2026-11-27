@@ -34,6 +34,7 @@ data class PageResult(
     @PrimaryKey(autoGenerate = true) val id: Long = 0L,
     val jobId: Long,
     val originalUri: String,
+    val cachedInputPath: String? = null,
     val originalLocalPath: String = "",
     val resultPath: String? = null,
     val status: String = PageStatus.PENDING.name,

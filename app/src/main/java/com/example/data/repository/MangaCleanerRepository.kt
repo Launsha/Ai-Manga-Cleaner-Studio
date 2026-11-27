@@ -11,7 +11,10 @@ import com.example.data.model.CleanMode
 import com.example.data.model.DetectedTextBlock
 import com.example.data.model.PageStatus
 import com.example.data.remote.RateLimitExceededException
+import com.example.domain.pipeline.BitmapUtils
+import com.example.domain.pipeline.ImageOpenException
 import com.example.domain.pipeline.MangaPageProcessor
+import com.example.domain.pipeline.formatImageOpenError
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -23,6 +26,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
+import java.io.IOException
 
 data class BatchQueueState(
     val activeJobId: Long? = null,
@@ -52,7 +57,7 @@ class MangaCleanerRepository(
 
     suspend fun getPage(pageId: Long): PageResult? = dao.getPageById(pageId)
 
-    suspend fun createBatchJob(uris: List<Uri>, mode: CleanMode): Long {
+    suspend fun createBatchJob(uris: List<Uri>, mode: CleanMode): Long = withContext(Dispatchers.IO) {
         val jobId = dao.insertJob(
             CleanJob(
                 createdAt = System.currentTimeMillis(),
@@ -61,37 +66,79 @@ class MangaCleanerRepository(
                 donePages = 0
             )
         )
-        val pages = uris.mapIndexed { index, uri ->
-            PageResult(
-                jobId = jobId,
-                originalUri = uri.toString(),
-                status = PageStatus.PENDING.name,
-                pageIndex = index
-            )
-        }
+        val pages = copyPickedUrisToCache(jobId = jobId, uris = uris, startIndex = 0)
         dao.insertPages(pages)
+
+        val failedCopyCount = pages.count { it.status == PageStatus.FAILED.name }
+        val banner = if (failedCopyCount == 0) {
+            "${uris.size} halaman disalin ke cache dan siap dibersihkan."
+        } else {
+            "${uris.size - failedCopyCount} halaman siap, $failedCopyCount gagal disalin dari galeri."
+        }
         _batchState.value = BatchQueueState(
             activeJobId = jobId,
             isRunning = false,
-            statusBanner = "${uris.size} halaman siap dibersihkan.",
+            statusBanner = banner,
             totalPages = uris.size
         )
-        return jobId
+        jobId
     }
 
-    suspend fun appendPagesToJob(jobId: Long, uris: List<Uri>) {
-        val currentJob = dao.getJobWithPages(jobId) ?: return
+    suspend fun appendPagesToJob(jobId: Long, uris: List<Uri>) = withContext(Dispatchers.IO) {
+        val currentJob = dao.getJobWithPages(jobId) ?: return@withContext
         val startIdx = currentJob.pages.size
-        val newPages = uris.mapIndexed { idx, uri ->
-            PageResult(
-                jobId = jobId,
-                originalUri = uri.toString(),
-                status = PageStatus.PENDING.name,
-                pageIndex = startIdx + idx
-            )
-        }
+        val newPages = copyPickedUrisToCache(jobId = jobId, uris = uris, startIndex = startIdx)
         dao.insertPages(newPages)
         dao.updateJob(currentJob.job.copy(totalPages = currentJob.pages.size + newPages.size))
+    }
+
+    private suspend fun copyPickedUrisToCache(
+        jobId: Long,
+        uris: List<Uri>,
+        startIndex: Int
+    ): List<PageResult> = withContext(Dispatchers.IO) {
+        val jobCacheDir = File(context.cacheDir, "picked_jobs/job_$jobId").apply { mkdirs() }
+        uris.mapIndexed { offset, uri ->
+            val pageIndex = startIndex + offset
+            val destFile = File(jobCacheDir, "page_${pageIndex}_${System.currentTimeMillis()}.img")
+            try {
+                val copied = BitmapUtils.copyUriToCacheFile(context, uri, destFile)
+                PageResult(
+                    jobId = jobId,
+                    originalUri = uri.toString(),
+                    cachedInputPath = copied.absolutePath,
+                    status = PageStatus.PENDING.name,
+                    pageIndex = pageIndex
+                )
+            } catch (e: ImageOpenException) {
+                PageResult(
+                    jobId = jobId,
+                    originalUri = uri.toString(),
+                    cachedInputPath = null,
+                    status = PageStatus.FAILED.name,
+                    errorMessage = e.message,
+                    pageIndex = pageIndex
+                )
+            } catch (e: SecurityException) {
+                PageResult(
+                    jobId = jobId,
+                    originalUri = uri.toString(),
+                    cachedInputPath = null,
+                    status = PageStatus.FAILED.name,
+                    errorMessage = formatImageOpenError(e),
+                    pageIndex = pageIndex
+                )
+            } catch (e: IOException) {
+                PageResult(
+                    jobId = jobId,
+                    originalUri = uri.toString(),
+                    cachedInputPath = null,
+                    status = PageStatus.FAILED.name,
+                    errorMessage = formatImageOpenError(e),
+                    pageIndex = pageIndex
+                )
+            }
+        }
     }
 
     fun setActiveJob(jobId: Long?) {
@@ -132,9 +179,11 @@ class MangaCleanerRepository(
                 return@launch
             }
 
-            // Reset failed pages back to PENDING before starting
+            // Reset failed pages back to PENDING only if they have a valid local cache or original copy
             for (page in pagesToProcess) {
-                if (page.status == PageStatus.FAILED.name) {
+                if (page.status == PageStatus.FAILED.name &&
+                    (!page.cachedInputPath.isNullOrBlank() || page.originalLocalPath.isNotBlank())
+                ) {
                     dao.updatePage(page.copy(status = PageStatus.PENDING.name, errorMessage = null))
                 }
             }
@@ -153,6 +202,19 @@ class MangaCleanerRepository(
             try {
                 for (page in pagesToProcess) {
                     val freshPage = dao.getPageById(page.id) ?: continue
+                    // If initial cache copy failed and there's no local file, keep/report the real error
+                    if (freshPage.cachedInputPath.isNullOrBlank() && freshPage.originalLocalPath.isBlank()) {
+                        val causeMsg = freshPage.errorMessage
+                            ?: formatImageOpenError(IOException("Salinan cache lokal tidak tersedia"))
+                        dao.updatePage(
+                            freshPage.copy(
+                                status = PageStatus.FAILED.name,
+                                errorMessage = causeMsg
+                            )
+                        )
+                        continue
+                    }
+
                     dao.updatePage(
                         freshPage.copy(
                             status = PageStatus.PROCESSING.name,
@@ -168,7 +230,7 @@ class MangaCleanerRepository(
                     try {
                         val output = processor.processPage(
                             pageId = freshPage.id,
-                            sourceUri = Uri.parse(freshPage.originalUri),
+                            cachedInputPath = freshPage.cachedInputPath,
                             existingOriginalLocalPath = freshPage.originalLocalPath,
                             mode = mode,
                             settings = settings,
@@ -179,8 +241,12 @@ class MangaCleanerRepository(
                             }
                         )
 
+                        // Page succeeded: delete its temporary cache copy now that downscaled PNG is stored
+                        BitmapUtils.deleteFileQuietly(freshPage.cachedInputPath)
+
                         dao.updatePage(
                             freshPage.copy(
+                                cachedInputPath = null,
                                 originalLocalPath = output.originalLocalPath,
                                 resultPath = output.resultPath,
                                 status = PageStatus.DONE.name,
@@ -216,11 +282,34 @@ class MangaCleanerRepository(
                             )
                         )
                         throw e
-                    } catch (e: Exception) {
+                    } catch (e: ImageOpenException) {
                         dao.updatePage(
                             freshPage.copy(
                                 status = PageStatus.FAILED.name,
-                                errorMessage = e.localizedMessage ?: "Gagal memproses halaman"
+                                errorMessage = e.message
+                            )
+                        )
+                    } catch (e: SecurityException) {
+                        dao.updatePage(
+                            freshPage.copy(
+                                status = PageStatus.FAILED.name,
+                                errorMessage = formatImageOpenError(e)
+                            )
+                        )
+                    } catch (e: IOException) {
+                        dao.updatePage(
+                            freshPage.copy(
+                                status = PageStatus.FAILED.name,
+                                errorMessage = formatImageOpenError(e)
+                            )
+                        )
+                    } catch (e: Exception) {
+                        val errName = e::class.java.simpleName.ifBlank { "Exception" }
+                        val detail = e.localizedMessage ?: e.message ?: "Gagal memproses halaman"
+                        dao.updatePage(
+                            freshPage.copy(
+                                status = PageStatus.FAILED.name,
+                                errorMessage = "$errName: $detail"
                             )
                         )
                     }
@@ -230,6 +319,10 @@ class MangaCleanerRepository(
                 val failedCount = updatedJob?.pages?.count { it.status == PageStatus.FAILED.name } ?: 0
                 val finalDone = updatedJob?.pages?.count { it.status == PageStatus.DONE.name } ?: doneCount
                 dao.updateJobDonePages(jobId, finalDone)
+
+                if (failedCount == 0) {
+                    cleanupJobCache(jobId, updatedJob?.pages.orEmpty())
+                }
 
                 _batchState.value = BatchQueueState(
                     activeJobId = jobId,
@@ -293,9 +386,30 @@ class MangaCleanerRepository(
         if (_batchState.value.activeJobId == jobId && _batchState.value.isRunning) {
             cancelBatch()
         }
-        dao.deleteJob(jobId)
+        withContext(Dispatchers.IO) {
+            val jobWithPages = dao.getJobWithPages(jobId)
+            val pages = jobWithPages?.pages.orEmpty()
+            cleanupJobCache(jobId, pages)
+            for (page in pages) {
+                BitmapUtils.deleteFileQuietly(page.originalLocalPath)
+                BitmapUtils.deleteFileQuietly(page.resultPath)
+                runCatching {
+                    File(context.filesDir, "crops/page_${page.id}").deleteRecursively()
+                }
+            }
+            dao.deleteJob(jobId)
+        }
         if (_batchState.value.activeJobId == jobId) {
             _batchState.value = BatchQueueState()
+        }
+    }
+
+    private fun cleanupJobCache(jobId: Long, pages: List<PageResult>) {
+        for (page in pages) {
+            BitmapUtils.deleteFileQuietly(page.cachedInputPath)
+        }
+        runCatching {
+            File(context.cacheDir, "picked_jobs/job_$jobId").deleteRecursively()
         }
     }
 }

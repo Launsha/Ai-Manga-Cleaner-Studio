@@ -12,64 +12,157 @@ import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
 import androidx.core.content.FileProvider
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import java.io.File
+import java.io.FileNotFoundException
 import java.io.FileOutputStream
+import java.io.IOException
 import kotlin.math.max
 import kotlin.math.roundToInt
 
+class ImageOpenException(cause: Throwable) : Exception(
+    formatImageOpenError(cause),
+    cause
+)
+
+fun formatImageOpenError(cause: Throwable): String {
+    val name = cause::class.java.simpleName.ifBlank { "Exception" }
+    val msg = cause.localizedMessage ?: cause.message ?: "Tidak ada detail kesalahan"
+    return "Gagal membuka gambar: $name: $msg"
+}
+
 object BitmapUtils {
 
-    fun decodeAndDownscaleFromUri(
+    private const val HARD_MAX_LONG_SIDE = 2048
+
+    suspend fun copyUriToCacheFile(
         context: Context,
         uri: Uri,
+        destFile: File
+    ): File = withContext(Dispatchers.IO) {
+        try {
+            destFile.parentFile?.mkdirs()
+            val inputStream = context.contentResolver.openInputStream(uri)
+                ?: throw IOException("contentResolver.openInputStream mengembalikan null untuk $uri")
+
+            inputStream.use { input ->
+                FileOutputStream(destFile).use { output ->
+                    input.copyTo(output)
+                }
+            }
+
+            if (!destFile.exists() || destFile.length() <= 0L) {
+                throw IOException("File salinan cache kosong (0 byte)")
+            }
+            destFile
+        } catch (e: SecurityException) {
+            runCatching { destFile.delete() }
+            throw ImageOpenException(e)
+        } catch (e: IOException) {
+            runCatching { destFile.delete() }
+            throw ImageOpenException(e)
+        }
+    }
+
+    fun decodeAndDownscaleFromFile(
+        localFilePath: String,
         maxLongSide: Int
     ): Bitmap {
-        val resolver = context.contentResolver
+        val file = File(localFilePath)
+        if (!file.exists()) {
+            throw ImageOpenException(FileNotFoundException("File cache tidak ditemukan: $localFilePath"))
+        }
+
+        val cappedMaxLongSide = maxLongSide.coerceIn(512, HARD_MAX_LONG_SIDE)
 
         val boundsOptions = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        resolver.openInputStream(uri)?.use { stream ->
-            BitmapFactory.decodeStream(stream, null, boundsOptions)
-        } ?: throw IllegalStateException("Tidak dapat membuka gambar dari galeri.")
+        try {
+            BitmapFactory.decodeFile(localFilePath, boundsOptions)
+        } catch (e: SecurityException) {
+            throw ImageOpenException(e)
+        } catch (e: IOException) {
+            throw ImageOpenException(e)
+        }
 
         val rawWidth = boundsOptions.outWidth
         val rawHeight = boundsOptions.outHeight
         if (rawWidth <= 0 || rawHeight <= 0) {
-            throw IllegalStateException("Format gambar tidak valid atau rusak.")
+            throw ImageOpenException(
+                IOException("Format gambar tidak valid atau rusak (${rawWidth}x${rawHeight})")
+            )
         }
 
-        val sampleSize = calculateInSampleSize(rawWidth, rawHeight, maxLongSide)
-        val decodeOptions = BitmapFactory.Options().apply {
-            inSampleSize = sampleSize
-            inPreferredConfig = Bitmap.Config.ARGB_8888
+        var currentSampleSize = calculateInSampleSize(rawWidth, rawHeight, cappedMaxLongSide)
+        var currentConfig = chooseBitmapConfig(rawWidth, rawHeight, currentSampleSize)
+
+        var sampled: Bitmap? = null
+        var lastOom: OutOfMemoryError? = null
+
+        for (attempt in 0 until 4) {
+            val decodeOptions = BitmapFactory.Options().apply {
+                inSampleSize = currentSampleSize
+                inPreferredConfig = currentConfig
+            }
+            try {
+                sampled = BitmapFactory.decodeFile(localFilePath, decodeOptions)
+                if (sampled != null) break
+                throw ImageOpenException(IOException("BitmapFactory.decodeFile mengembalikan null"))
+            } catch (oom: OutOfMemoryError) {
+                lastOom = oom
+                System.gc()
+                if (currentConfig == Bitmap.Config.ARGB_8888) {
+                    currentConfig = Bitmap.Config.RGB_565
+                } else {
+                    currentSampleSize *= 2
+                }
+            } catch (e: SecurityException) {
+                throw ImageOpenException(e)
+            } catch (e: IOException) {
+                throw ImageOpenException(e)
+            }
         }
 
-        val sampled = resolver.openInputStream(uri)?.use { stream ->
-            BitmapFactory.decodeStream(stream, null, decodeOptions)
-        } ?: throw IllegalStateException("Gagal membaca piksel gambar.")
+        val decodedBitmap = sampled
+            ?: throw ImageOpenException(
+                IOException("Memori tidak cukup untuk membuka gambar (${rawWidth}x${rawHeight})", lastOom)
+            )
 
-        val exifOrientation = resolver.openInputStream(uri)?.use { stream ->
-            runCatching {
-                ExifInterface(stream).getAttributeInt(
-                    ExifInterface.TAG_ORIENTATION,
-                    ExifInterface.ORIENTATION_NORMAL
-                )
-            }.getOrDefault(ExifInterface.ORIENTATION_NORMAL)
-        } ?: ExifInterface.ORIENTATION_NORMAL
+        val exifOrientation = try {
+            ExifInterface(localFilePath).getAttributeInt(
+                ExifInterface.TAG_ORIENTATION,
+                ExifInterface.ORIENTATION_NORMAL
+            )
+        } catch (_: IOException) {
+            ExifInterface.ORIENTATION_NORMAL
+        } catch (_: SecurityException) {
+            ExifInterface.ORIENTATION_NORMAL
+        }
 
-        val rotated = applyExifRotation(sampled, exifOrientation)
-        if (rotated !== sampled) {
-            sampled.recycle()
+        val rotated = try {
+            applyExifRotation(decodedBitmap, exifOrientation)
+        } catch (oom: OutOfMemoryError) {
+            System.gc()
+            decodedBitmap
+        }
+        if (rotated !== decodedBitmap) {
+            decodedBitmap.recycle()
         }
 
         val longSide = max(rotated.width, rotated.height)
-        if (longSide <= maxLongSide) {
+        if (longSide <= cappedMaxLongSide) {
             return rotated
         }
 
-        val scale = maxLongSide.toFloat() / longSide.toFloat()
+        val scale = cappedMaxLongSide.toFloat() / longSide.toFloat()
         val targetW = (rotated.width * scale).roundToInt().coerceAtLeast(1)
         val targetH = (rotated.height * scale).roundToInt().coerceAtLeast(1)
-        val finalBitmap = Bitmap.createScaledBitmap(rotated, targetW, targetH, true)
+        val finalBitmap = try {
+            Bitmap.createScaledBitmap(rotated, targetW, targetH, true)
+        } catch (_: OutOfMemoryError) {
+            System.gc()
+            rotated
+        }
         if (finalBitmap !== rotated) {
             rotated.recycle()
         }
@@ -77,12 +170,69 @@ object BitmapUtils {
     }
 
     fun decodeMutableBitmap(filePath: String): Bitmap {
-        val opts = BitmapFactory.Options().apply {
-            inMutable = true
-            inPreferredConfig = Bitmap.Config.ARGB_8888
+        val file = File(filePath)
+        if (!file.exists()) {
+            throw ImageOpenException(FileNotFoundException("File gambar lokal tidak ditemukan: $filePath"))
         }
-        return BitmapFactory.decodeFile(filePath, opts)
-            ?: throw IllegalStateException("File gambar lokal tidak ditemukan.")
+
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(filePath, bounds)
+        val w = bounds.outWidth.coerceAtLeast(1)
+        val h = bounds.outHeight.coerceAtLeast(1)
+
+        var sampleSize = calculateInSampleSize(w, h, HARD_MAX_LONG_SIDE)
+        var config = chooseBitmapConfig(w, h, sampleSize)
+        var lastOom: OutOfMemoryError? = null
+
+        for (attempt in 0 until 4) {
+            val opts = BitmapFactory.Options().apply {
+                inMutable = true
+                inSampleSize = sampleSize
+                inPreferredConfig = config
+            }
+            try {
+                val bmp = BitmapFactory.decodeFile(filePath, opts)
+                    ?: throw ImageOpenException(IOException("BitmapFactory.decodeFile mengembalikan null"))
+                return bmp
+            } catch (oom: OutOfMemoryError) {
+                lastOom = oom
+                System.gc()
+                if (config == Bitmap.Config.ARGB_8888) {
+                    config = Bitmap.Config.RGB_565
+                } else {
+                    sampleSize *= 2
+                }
+            } catch (e: SecurityException) {
+                throw ImageOpenException(e)
+            } catch (e: IOException) {
+                throw ImageOpenException(e)
+            }
+        }
+        throw ImageOpenException(IOException("Memori tidak cukup untuk membuka file gambar", lastOom))
+    }
+
+    private fun chooseBitmapConfig(width: Int, height: Int, sampleSize: Int): Bitmap.Config {
+        val runtime = Runtime.getRuntime()
+        val usedMem = runtime.totalMemory() - runtime.freeMemory()
+        val availableMem = (runtime.maxMemory() - usedMem).coerceAtLeast(0L)
+        val sampledW = (width / sampleSize).coerceAtLeast(1)
+        val sampledH = (height / sampleSize).coerceAtLeast(1)
+        val argbBytes = sampledW.toLong() * sampledH.toLong() * 4L
+        return if (availableMem > argbBytes * 4L) {
+            Bitmap.Config.ARGB_8888
+        } else {
+            Bitmap.Config.RGB_565
+        }
+    }
+
+    fun deleteFileQuietly(path: String?) {
+        if (path.isNullOrBlank()) return
+        runCatching {
+            val file = File(path)
+            if (file.exists()) {
+                file.delete()
+            }
+        }
     }
 
     fun saveBitmapAsPng(bitmap: Bitmap, destination: File) {
@@ -135,11 +285,8 @@ object BitmapUtils {
     private fun calculateInSampleSize(width: Int, height: Int, maxLongSide: Int): Int {
         var inSampleSize = 1
         val longSide = max(width, height)
-        if (longSide > maxLongSide) {
-            val halfLong = longSide / 2
-            while (halfLong / inSampleSize >= maxLongSide) {
-                inSampleSize *= 2
-            }
+        while (longSide / inSampleSize > maxLongSide) {
+            inSampleSize *= 2
         }
         return inSampleSize
     }

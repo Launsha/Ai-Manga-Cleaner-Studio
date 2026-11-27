@@ -7,7 +7,7 @@ import androidx.room.RoomDatabase
 
 @Database(
     entities = [CleanJob::class, PageResult::class],
-    version = 1,
+    version = 2,
     exportSchema = false
 )
 abstract class MangaCleanerDatabase : RoomDatabase() {
@@ -23,7 +23,10 @@ abstract class MangaCleanerDatabase : RoomDatabase() {
                     context.applicationContext,
                     MangaCleanerDatabase::class.java,
                     "mangacleaner.db"
-                ).build().also { INSTANCE = it }
+                )
+                    .fallbackToDestructiveMigration(true)
+                    .build()
+                    .also { INSTANCE = it }
             }
         }
     }

@@ -661,18 +661,21 @@ private fun PageQueueItemCard(
     val bubbleCount = blocks.count { it.regionType == BlockRegionType.INSIDE_BUBBLE }
     val outsideCount = blocks.size - bubbleCount
 
-    val previewModel = remember(page.resultPath, page.originalLocalPath, page.originalUri, resultVersion) {
-        val data: Any = when {
+    val previewModel = remember(page.resultPath, page.originalLocalPath, page.cachedInputPath, resultVersion) {
+        val data: Any? = when {
             isDone && File(page.resultPath!!).exists() -> File(page.resultPath)
             page.originalLocalPath.isNotBlank() && File(page.originalLocalPath).exists() -> File(page.originalLocalPath)
-            else -> Uri.parse(page.originalUri)
+            !page.cachedInputPath.isNullOrBlank() && File(page.cachedInputPath).exists() -> File(page.cachedInputPath)
+            else -> null
         }
-        ImageRequest.Builder(context)
-            .data(data)
-            .memoryCacheKey("${page.id}_${page.status}_$resultVersion")
-            .diskCacheKey("${page.id}_${page.status}_$resultVersion")
-            .crossfade(true)
-            .build()
+        data?.let {
+            ImageRequest.Builder(context)
+                .data(it)
+                .memoryCacheKey("${page.id}_${page.status}_$resultVersion")
+                .diskCacheKey("${page.id}_${page.status}_$resultVersion")
+                .crossfade(true)
+                .build()
+        }
     }
 
     Row(
@@ -694,12 +697,21 @@ private fun PageQueueItemCard(
                 .background(MangaSurfaceVariant),
             contentAlignment = Alignment.Center
         ) {
-            AsyncImage(
-                model = previewModel,
-                contentDescription = "Halaman ${page.pageIndex + 1}",
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize()
-            )
+            if (previewModel != null) {
+                AsyncImage(
+                    model = previewModel,
+                    contentDescription = "Halaman ${page.pageIndex + 1}",
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
+            } else {
+                Icon(
+                    imageVector = Icons.Outlined.PhotoLibrary,
+                    contentDescription = "Pratinjau tidak tersedia",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(24.dp)
+                )
+            }
             if (status == PageStatus.PROCESSING) {
                 Box(
                     modifier = Modifier
@@ -748,7 +760,7 @@ private fun PageQueueItemCard(
                     text = page.errorMessage,
                     style = MaterialTheme.typography.bodySmall,
                     color = MangaError,
-                    maxLines = 2,
+                    maxLines = 4,
                     overflow = TextOverflow.Ellipsis
                 )
             } else {
