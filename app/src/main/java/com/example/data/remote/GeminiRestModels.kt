@@ -5,12 +5,14 @@ import com.squareup.moshi.JsonClass
 
 @JsonClass(generateAdapter = true)
 data class GeminiGenerateContentRequest(
+    val systemInstruction: GeminiContent? = null,
     val contents: List<GeminiContent>,
     val generationConfig: GeminiGenerationConfig? = null
 )
 
 @JsonClass(generateAdapter = true)
 data class GeminiContent(
+    val role: String? = null,
     val parts: List<GeminiPart>
 )
 
@@ -30,7 +32,18 @@ data class GeminiInlineData(
 
 @JsonClass(generateAdapter = true)
 data class GeminiGenerationConfig(
-    val responseModalities: List<String> = listOf("IMAGE", "TEXT")
+    val responseModalities: List<String>? = null,
+    val responseMimeType: String? = null,
+    val responseSchema: GeminiSchema? = null,
+    val temperature: Float? = null
+)
+
+@JsonClass(generateAdapter = true)
+data class GeminiSchema(
+    val type: String,
+    val items: GeminiSchema? = null,
+    val properties: Map<String, GeminiSchema>? = null,
+    val required: List<String>? = null
 )
 
 @JsonClass(generateAdapter = true)

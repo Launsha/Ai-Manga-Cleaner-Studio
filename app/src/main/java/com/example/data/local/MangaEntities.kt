@@ -7,7 +7,9 @@ import androidx.room.Index
 import androidx.room.PrimaryKey
 import androidx.room.Relation
 import com.example.data.model.CleanMode
+import com.example.data.model.JobTranslationStatus
 import com.example.data.model.PageStatus
+import com.example.data.model.PageTranslationStatus
 
 @Entity(tableName = "clean_jobs")
 data class CleanJob(
@@ -17,7 +19,9 @@ data class CleanJob(
     val totalPages: Int,
     val donePages: Int = 0,
     val readerLastPageIndex: Int = 0,
-    val readerLastScrollOffset: Int = 0
+    val readerLastScrollOffset: Int = 0,
+    val translationStatus: String = JobTranslationStatus.NONE.name,
+    val translatedPages: Int = 0
 )
 
 @Entity(
@@ -46,7 +50,29 @@ data class PageResult(
     val ocrBlocksJson: String = "[]",
     val imageWidth: Int = 0,
     val imageHeight: Int = 0,
-    val pageIndex: Int = 0
+    val pageIndex: Int = 0,
+    val pageTranslationStatus: String = PageTranslationStatus.NONE.name,
+    val translationError: String? = null
+)
+
+@Entity(
+    tableName = "glossary",
+    foreignKeys = [
+        ForeignKey(
+            entity = CleanJob::class,
+            parentColumns = ["id"],
+            childColumns = ["jobId"],
+            onDelete = ForeignKey.CASCADE
+        )
+    ],
+    indices = [Index("jobId")]
+)
+data class GlossaryEntry(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0L,
+    val jobId: Long,
+    val sourceTerm: String,
+    val targetTerm: String,
+    val note: String = ""
 )
 
 data class JobWithPages(

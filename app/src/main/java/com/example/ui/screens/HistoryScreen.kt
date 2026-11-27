@@ -23,21 +23,32 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.MenuBook
+import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Book
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.EditNote
 import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.RateReview
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.SaveAlt
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -50,26 +61,44 @@ import com.example.R
 import com.example.data.local.JobWithPages
 import com.example.data.local.PageResult
 import com.example.data.model.CleanMode
+import com.example.data.model.JobTranslationStatus
 import com.example.data.model.PageStatus
+import com.example.data.model.PageTranslationStatus
+import com.example.data.repository.TranslationBatchState
 import com.example.ui.components.EmptyStatePanel
 import com.example.ui.components.StatusPill
 import com.example.ui.components.pressScaleClickable
 import com.example.ui.theme.MangaError
 import com.example.ui.theme.MangaPrimary
 import com.example.ui.theme.MangaPrimaryContainer
+import com.example.ui.theme.MangaSuccess
 import com.example.ui.theme.MangaSurface
 import com.example.ui.theme.MangaSurfaceVariant
+import com.example.ui.theme.MangaWarning
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
+private data class PendingBatchTranslateRequest(
+    val jobId: Long,
+    val retryFailedOnly: Boolean,
+    val requestCount: Int,
+    val hasEdited: Boolean
+)
+
 @Composable
 fun HistoryScreen(
     jobs: List<JobWithPages>,
+    translationBatchState: TranslationBatchState,
+    estimateBatchTranslation: (JobWithPages?, Boolean) -> Pair<Int, Boolean>,
     onOpenCompare: (Long) -> Unit,
     onOpenEditor: (Long) -> Unit,
     onOpenReader: (Long) -> Unit,
+    onOpenReview: (Long) -> Unit,
+    onOpenGlossary: (Long) -> Unit,
+    onStartBatchTranslation: (jobId: Long, retryFailedOnly: Boolean, overwriteEdited: Boolean) -> Unit,
+    onCancelBatchTranslation: () -> Unit,
     onLoadInCleaner: (JobWithPages) -> Unit,
     onRetryJob: (Long) -> Unit,
     onSaveAllPages: (List<PageResult>) -> Unit,
@@ -80,6 +109,7 @@ fun HistoryScreen(
     val dateFormatter = remember {
         SimpleDateFormat("dd MMM yyyy • HH:mm", Locale("id", "ID"))
     }
+    var pendingTranslateConfirm by remember { mutableStateOf<PendingBatchTranslateRequest?>(null) }
 
     Box(
         modifier = modifier
@@ -123,9 +153,26 @@ fun HistoryScreen(
                     HistoryJobCard(
                         jobWithPages = jobWithPages,
                         formattedDate = dateFormatter.format(Date(jobWithPages.job.createdAt)),
+                        translationBatchState = translationBatchState,
                         onOpenCompare = onOpenCompare,
                         onOpenEditor = onOpenEditor,
                         onOpenReader = { onOpenReader(jobWithPages.job.id) },
+                        onOpenReview = { onOpenReview(jobWithPages.job.id) },
+                        onOpenGlossary = { onOpenGlossary(jobWithPages.job.id) },
+                        onTranslateAllClick = { retryFailedOnly ->
+                            val (count, hasEdited) = estimateBatchTranslation(jobWithPages, retryFailedOnly)
+                            if (count > 0) {
+                                pendingTranslateConfirm = PendingBatchTranslateRequest(
+                                    jobId = jobWithPages.job.id,
+                                    retryFailedOnly = retryFailedOnly,
+                                    requestCount = count,
+                                    hasEdited = hasEdited
+                                )
+                            } else {
+                                onStartBatchTranslation(jobWithPages.job.id, retryFailedOnly, false)
+                            }
+                        },
+                        onCancelTranslation = onCancelBatchTranslation,
                         onLoadInCleaner = { onLoadInCleaner(jobWithPages) },
                         onRetryJob = { onRetryJob(jobWithPages.job.id) },
                         onSaveAll = { onSaveAllPages(jobWithPages.pages) },
@@ -136,6 +183,78 @@ fun HistoryScreen(
             }
         }
     }
+
+    pendingTranslateConfirm?.let { req ->
+        AlertDialog(
+            onDismissRequest = { pendingTranslateConfirm = null },
+            containerColor = MangaSurface,
+            title = {
+                Text(
+                    text = if (req.retryFailedOnly) "Ulangi Terjemahan Gagal?" else "Terjemahkan AI Seluruh Pekerjaan?"
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "${req.requestCount} halaman = ${req.requestCount} permintaan",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MangaPrimary
+                    )
+                    Text(
+                        text = if (req.hasEdited) {
+                            "Beberapa halaman memiliki layer teks yang sudah diedit manual. Pilih pertahankan atau timpa."
+                        } else {
+                            "Halaman akan diterjemahkan berurutan dengan jeda sesuai pengaturan."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            },
+            confirmButton = {
+                if (req.hasEdited) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(
+                            onClick = {
+                                pendingTranslateConfirm = null
+                                onStartBatchTranslation(req.jobId, req.retryFailedOnly, true)
+                            },
+                            modifier = Modifier.height(48.dp)
+                        ) {
+                            Text("Timpa Editan")
+                        }
+                        Button(
+                            onClick = {
+                                pendingTranslateConfirm = null
+                                onStartBatchTranslation(req.jobId, req.retryFailedOnly, false)
+                            },
+                            modifier = Modifier.height(48.dp)
+                        ) {
+                            Text("Pertahankan")
+                        }
+                    }
+                } else {
+                    Button(
+                        onClick = {
+                            pendingTranslateConfirm = null
+                            onStartBatchTranslation(req.jobId, req.retryFailedOnly, false)
+                        },
+                        modifier = Modifier.height(48.dp)
+                    ) {
+                        Text("Mulai Terjemahkan")
+                    }
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { pendingTranslateConfirm = null },
+                    modifier = Modifier.height(48.dp)
+                ) {
+                    Text("Batal")
+                }
+            }
+        )
+    }
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -143,9 +262,14 @@ fun HistoryScreen(
 private fun HistoryJobCard(
     jobWithPages: JobWithPages,
     formattedDate: String,
+    translationBatchState: TranslationBatchState,
     onOpenCompare: (Long) -> Unit,
     onOpenEditor: (Long) -> Unit,
     onOpenReader: () -> Unit,
+    onOpenReview: () -> Unit,
+    onOpenGlossary: () -> Unit,
+    onTranslateAllClick: (retryFailedOnly: Boolean) -> Unit,
+    onCancelTranslation: () -> Unit,
     onLoadInCleaner: () -> Unit,
     onRetryJob: () -> Unit,
     onSaveAll: () -> Unit,
@@ -158,6 +282,12 @@ private fun HistoryJobCard(
     val failedCount = pages.count { it.status == PageStatus.FAILED.name }
     val firstDonePage = pages.firstOrNull { it.status == PageStatus.DONE.name && !it.resultPath.isNullOrBlank() }
     val hasEditedLayers = pages.any { it.textLayersJson.isNotBlank() && it.textLayersJson != "[]" }
+    val failedTranslationCount = pages.count { it.pageTranslationStatus == PageTranslationStatus.FAILED.name }
+    val translatedCount = pages.count { it.pageTranslationStatus == PageTranslationStatus.DONE.name }
+    val jobTransStatus = runCatching { JobTranslationStatus.valueOf(jobWithPages.job.translationStatus) }
+        .getOrDefault(JobTranslationStatus.NONE)
+    val isThisJobBatchActive = translationBatchState.activeJobId == jobWithPages.job.id &&
+        (translationBatchState.isRunning || translationBatchState.statusBanner != null)
 
     Column(
         modifier = Modifier
@@ -181,9 +311,9 @@ private fun HistoryJobCard(
                     color = MaterialTheme.colorScheme.onSurface
                 )
                 Spacer(Modifier.height(4.dp))
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     Surface(
                         color = MangaPrimaryContainer,
@@ -197,10 +327,29 @@ private fun HistoryJobCard(
                         )
                     }
                     Text(
-                        text = "$doneCount/${pages.size} selesai",
+                        text = "$doneCount/${pages.size} bersih",
                         style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.align(Alignment.CenterVertically)
                     )
+                    if (jobTransStatus != JobTranslationStatus.NONE || translatedCount > 0) {
+                        val badgeColor = when (jobTransStatus) {
+                            JobTranslationStatus.DONE -> MangaSuccess
+                            JobTranslationStatus.PARTIAL_FAILED, JobTranslationStatus.PAUSED_RATE_LIMIT -> MangaWarning
+                            else -> MangaPrimary
+                        }
+                        Surface(
+                            color = badgeColor.copy(alpha = 0.16f),
+                            shape = RoundedCornerShape(6.dp)
+                        ) {
+                            Text(
+                                text = "AI $translatedCount/${doneCount.coerceAtLeast(1)} (${jobTransStatus.labelId})",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = badgeColor,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                            )
+                        }
+                    }
                 }
             }
 
@@ -215,6 +364,49 @@ private fun HistoryJobCard(
                     contentDescription = "Hapus riwayat",
                     tint = MangaError
                 )
+            }
+        }
+
+        if (isThisJobBatchActive) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(MangaSurfaceVariant)
+                    .padding(10.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = translationBatchState.statusBanner ?: "Menerjemahkan...",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (translationBatchState.isRateLimitedStop) MangaWarning else MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.weight(1f)
+                    )
+                    if (translationBatchState.isRunning) {
+                        TextButton(
+                            onClick = onCancelTranslation,
+                            modifier = Modifier.minimumInteractiveComponentSize()
+                        ) {
+                            Icon(Icons.Filled.Close, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Batalkan")
+                        }
+                    }
+                }
+                if (translationBatchState.totalPages > 0) {
+                    val progress = (translationBatchState.donePages.toFloat() / translationBatchState.totalPages.toFloat())
+                        .coerceIn(0f, 1f)
+                    LinearProgressIndicator(
+                        progress = { progress },
+                        modifier = Modifier.fillMaxWidth(),
+                        color = MangaPrimary
+                    )
+                }
             }
         }
 
@@ -270,6 +462,51 @@ private fun HistoryJobCard(
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             if (firstDonePage != null) {
+                FilledTonalButton(
+                    onClick = { onTranslateAllClick(false) },
+                    enabled = !translationBatchState.isRunning,
+                    modifier = Modifier
+                        .height(48.dp)
+                        .testTag("history_translate_ai_${jobWithPages.job.id}"),
+                    shape = RoundedCornerShape(10.dp)
+                ) {
+                    Icon(Icons.Filled.AutoAwesome, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Terjemahkan AI", style = MaterialTheme.typography.labelMedium)
+                }
+                if (failedTranslationCount > 0 && !translationBatchState.isRunning) {
+                    FilledTonalButton(
+                        onClick = { onTranslateAllClick(true) },
+                        modifier = Modifier.height(48.dp),
+                        shape = RoundedCornerShape(10.dp)
+                    ) {
+                        Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Ulangi Terjemah Gagal", style = MaterialTheme.typography.labelMedium)
+                    }
+                }
+                FilledTonalButton(
+                    onClick = onOpenReview,
+                    modifier = Modifier
+                        .height(48.dp)
+                        .testTag("history_review_${jobWithPages.job.id}"),
+                    shape = RoundedCornerShape(10.dp)
+                ) {
+                    Icon(Icons.Filled.RateReview, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Tinjau", style = MaterialTheme.typography.labelMedium)
+                }
+                FilledTonalButton(
+                    onClick = onOpenGlossary,
+                    modifier = Modifier
+                        .height(48.dp)
+                        .testTag("history_glossary_${jobWithPages.job.id}"),
+                    shape = RoundedCornerShape(10.dp)
+                ) {
+                    Icon(Icons.Filled.Book, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Glosarium", style = MaterialTheme.typography.labelMedium)
+                }
                 FilledTonalButton(
                     onClick = onOpenReader,
                     modifier = Modifier

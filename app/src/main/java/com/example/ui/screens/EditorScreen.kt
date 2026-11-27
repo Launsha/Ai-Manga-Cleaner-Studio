@@ -37,19 +37,26 @@ import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.automirrored.filled.Redo
 import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Book
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.RateReview
 import androidx.compose.material.icons.filled.RotateRight
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.filled.ZoomOutMap
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -90,6 +97,7 @@ import com.example.data.model.DetectedTextBlock
 import com.example.data.model.OcrBlock
 import com.example.data.model.TextAlignOption
 import com.example.data.model.TextLayer
+import com.example.data.model.TranslationLayerStatus
 import com.example.domain.pipeline.BitmapUtils
 import com.example.ui.editor.EditTextLayerDialog
 import com.example.ui.editor.EditorBottomToolbar
@@ -125,10 +133,14 @@ fun EditorScreen(
     googleFontNotice: String?,
     fontManager: EditorFontManager,
     isExporting: Boolean,
+    isTranslatingAi: Boolean,
     onPersistLayers: (Long, List<TextLayer>) -> Unit,
     onImportFont: (Uri, (EditorFontOption) -> Unit) -> Unit,
     onExportCurrentPage: (PageResult, List<TextLayer>) -> Unit,
     onExportAllEditedPages: (Long) -> Unit,
+    onTranslateCurrentPage: (pageId: Long, overwriteEdited: Boolean) -> Unit,
+    onOpenReview: (jobId: Long, pageId: Long) -> Unit,
+    onOpenGlossary: (jobId: Long) -> Unit,
     onOpenReader: (jobId: Long, pageId: Long) -> Unit,
     onBack: () -> Unit
 ) {
@@ -142,8 +154,8 @@ fun EditorScreen(
         }
     )
 
-    LaunchedEffect(initialLayers) {
-        controller.syncFromExternalIfEmpty(initialLayers)
+    LaunchedEffect(page?.id, page?.textLayersJson) {
+        controller.syncFromExternal(initialLayers)
     }
 
     DisposableEffect(pageId) {
@@ -160,6 +172,7 @@ fun EditorScreen(
     var showLayers by remember { mutableStateOf(true) }
     var showExportMenu by remember { mutableStateOf(false) }
     var showFontDialog by remember { mutableStateOf(false) }
+    var showOverwriteEditedConfirm by remember { mutableStateOf(false) }
     var editingDialogLayer by remember { mutableStateOf<TextLayer?>(null) }
 
     var zoomScale by remember { mutableFloatStateOf(1f) }
@@ -323,12 +336,12 @@ fun EditorScreen(
                 }
             }
 
-            // Secondary Quick Action Strip (Undo / Redo / Layers / Add)
+            // Secondary Quick Action Strip (Undo / Redo / AI Translate / Review / Glossary / Layers / Add)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .background(MangaSurfaceVariant.copy(alpha = 0.45f))
-                    .padding(horizontal = 8.dp, vertical = 2.dp),
+                    .padding(horizontal = 6.dp, vertical = 2.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
@@ -360,9 +373,91 @@ fun EditorScreen(
                             tint = if (controller.canRedo) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f)
                         )
                     }
+
+                    if (page != null) {
+                        Surface(
+                            color = MangaPrimaryContainer,
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable(enabled = !isTranslatingAi) {
+                                    controller.flushSave()
+                                    val hasEdited = controller.layers.any {
+                                        it.translationStatus == TranslationLayerStatus.EDITED
+                                    }
+                                    if (hasEdited) {
+                                        showOverwriteEditedConfirm = true
+                                    } else {
+                                        onTranslateCurrentPage(page.id, false)
+                                    }
+                                }
+                                .testTag("editor_translate_ai_button")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                            ) {
+                                if (isTranslatingAi) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(14.dp),
+                                        strokeWidth = 2.dp,
+                                        color = MangaPrimary
+                                    )
+                                } else {
+                                    Icon(
+                                        imageVector = Icons.Filled.AutoAwesome,
+                                        contentDescription = "Terjemahkan AI halaman ini",
+                                        tint = MangaPrimary,
+                                        modifier = Modifier.size(15.dp)
+                                    )
+                                }
+                                Text(
+                                    text = if (isTranslatingAi) "Menerjemahkan..." else "Terjemahkan AI",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MangaPrimary
+                                )
+                            }
+                        }
+                    }
                 }
 
                 Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (page != null) {
+                        IconButton(
+                            onClick = {
+                                controller.flushSave()
+                                onOpenReview(page.jobId, page.id)
+                            },
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .testTag("editor_review_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.RateReview,
+                                contentDescription = "Tinjau terjemahan",
+                                tint = MangaPrimary
+                            )
+                        }
+
+                        IconButton(
+                            onClick = {
+                                controller.flushSave()
+                                onOpenGlossary(page.jobId)
+                            },
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .testTag("editor_glossary_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Book,
+                                contentDescription = "Glosarium",
+                                tint = MangaPrimary
+                            )
+                        }
+                    }
+
                     IconButton(
                         onClick = { showLayers = !showLayers },
                         modifier = Modifier
@@ -721,8 +816,52 @@ fun EditorScreen(
             onDismiss = { editingDialogLayer = null },
             onConfirm = { newText ->
                 controller.selectLayer(targetLayer.id)
-                controller.updateSelectedLayer { it.copy(text = newText) }
+                controller.updateSelectedLayerText(newText)
                 editingDialogLayer = null
+            }
+        )
+    }
+
+    if (showOverwriteEditedConfirm && page != null) {
+        AlertDialog(
+            onDismissRequest = { showOverwriteEditedConfirm = false },
+            containerColor = MangaSurface,
+            title = { Text("Ada Teks yang Sudah Diedit") },
+            text = {
+                Text(
+                    text = "Beberapa kotak teks di halaman ini sudah diedit manual. Pertahankan editan manual atau timpa dengan hasil AI baru?",
+                    style = MaterialTheme.typography.bodySmall
+                )
+            },
+            confirmButton = {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(
+                        onClick = {
+                            showOverwriteEditedConfirm = false
+                            onTranslateCurrentPage(page.id, true)
+                        },
+                        modifier = Modifier.height(48.dp)
+                    ) {
+                        Text("Timpa Editan")
+                    }
+                    Button(
+                        onClick = {
+                            showOverwriteEditedConfirm = false
+                            onTranslateCurrentPage(page.id, false)
+                        },
+                        modifier = Modifier.height(48.dp)
+                    ) {
+                        Text("Pertahankan")
+                    }
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { showOverwriteEditedConfirm = false },
+                    modifier = Modifier.height(48.dp)
+                ) {
+                    Text("Batal")
+                }
             }
         )
     }

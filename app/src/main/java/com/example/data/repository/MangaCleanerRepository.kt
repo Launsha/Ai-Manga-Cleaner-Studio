@@ -4,22 +4,30 @@ import android.content.Context
 import android.net.Uri
 import com.example.data.local.AppSettings
 import com.example.data.local.CleanJob
+import com.example.data.local.GlossaryEntry
 import com.example.data.local.JobWithPages
 import com.example.data.local.MangaCleanerDao
 import com.example.data.local.PageResult
 import com.example.data.model.CleanMode
 import com.example.data.model.DetectedTextBlock
+import com.example.data.model.JobTranslationStatus
 import com.example.data.model.PageStatus
+import com.example.data.model.PageTranslationStatus
+import com.example.data.model.ProposedGlossaryTerm
+import com.example.data.model.TranslationProvider
 import com.example.data.remote.RateLimitExceededException
 import com.example.domain.pipeline.BitmapUtils
 import com.example.domain.pipeline.ImageOpenException
 import com.example.domain.pipeline.MangaPageProcessor
+import com.example.domain.pipeline.MangaTranslationEngine
 import com.example.domain.pipeline.formatImageOpenError
+import com.example.ui.editor.EditorFontManager
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -38,16 +46,31 @@ data class BatchQueueState(
     val totalPages: Int = 0
 )
 
+data class TranslationBatchState(
+    val activeJobId: Long? = null,
+    val isRunning: Boolean = false,
+    val statusBanner: String? = null,
+    val isRateLimitedStop: Boolean = false,
+    val donePages: Int = 0,
+    val totalPages: Int = 0
+)
+
 class MangaCleanerRepository(
     private val context: Context,
     private val dao: MangaCleanerDao,
-    val processor: MangaPageProcessor = MangaPageProcessor(context)
+    fontManager: EditorFontManager = EditorFontManager(context),
+    val processor: MangaPageProcessor = MangaPageProcessor(context),
+    val translationEngine: MangaTranslationEngine = MangaTranslationEngine(fontManager = fontManager)
 ) {
     private val repoScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var activeBatchJob: Job? = null
+    private var activeTranslationJob: Job? = null
 
     private val _batchState = MutableStateFlow(BatchQueueState())
     val batchState: StateFlow<BatchQueueState> = _batchState.asStateFlow()
+
+    private val _translationState = MutableStateFlow(TranslationBatchState())
+    val translationState: StateFlow<TranslationBatchState> = _translationState.asStateFlow()
 
     fun observeAllJobs(): Flow<List<JobWithPages>> = dao.observeAllJobsWithPages()
 
@@ -371,6 +394,350 @@ class MangaCleanerRepository(
 
     suspend fun getPagesForJob(jobId: Long): List<PageResult> = withContext(Dispatchers.IO) {
         dao.getPagesForJob(jobId)
+    }
+
+    fun observeGlossary(jobId: Long): Flow<List<GlossaryEntry>> = dao.observeGlossaryForJob(jobId)
+
+    suspend fun getGlossary(jobId: Long): List<GlossaryEntry> = withContext(Dispatchers.IO) {
+        dao.getGlossaryForJob(jobId)
+    }
+
+    suspend fun addGlossaryEntry(jobId: Long, sourceTerm: String, targetTerm: String, note: String) {
+        withContext(Dispatchers.IO) {
+            dao.insertGlossaryEntry(
+                GlossaryEntry(
+                    jobId = jobId,
+                    sourceTerm = sourceTerm.trim(),
+                    targetTerm = targetTerm.trim(),
+                    note = note.trim()
+                )
+            )
+        }
+    }
+
+    suspend fun updateGlossaryEntry(entry: GlossaryEntry) {
+        withContext(Dispatchers.IO) {
+            dao.updateGlossaryEntry(
+                entry.copy(
+                    sourceTerm = entry.sourceTerm.trim(),
+                    targetTerm = entry.targetTerm.trim(),
+                    note = entry.note.trim()
+                )
+            )
+        }
+    }
+
+    suspend fun deleteGlossaryEntry(entryId: Long) {
+        withContext(Dispatchers.IO) {
+            dao.deleteGlossaryEntry(entryId)
+        }
+    }
+
+    suspend fun extractGlossaryProposals(
+        jobId: Long,
+        settings: AppSettings,
+        onStatusMessage: (String) -> Unit
+    ): Result<List<ProposedGlossaryTerm>> = withContext(Dispatchers.IO) {
+        runCatching {
+            val pages = dao.getPagesForJob(jobId)
+                .sortedBy { it.pageIndex }
+                .filter { it.status == PageStatus.DONE.name }
+            val firstPagesBlocks = pages.mapNotNull { page ->
+                val blocks = processor.deserializeOcrBlocks(page.ocrBlocksJson)
+                if (blocks.isNotEmpty()) page.pageIndex to blocks else null
+            }.take(4)
+
+            if (firstPagesBlocks.isEmpty()) {
+                throw IllegalStateException("Belum ada teks OCR yang terdeteksi pada halaman yang selesai.")
+            }
+
+            val glossary = dao.getGlossaryForJob(jobId)
+            translationEngine.extractGlossaryProposals(
+                firstPagesBlocks = firstPagesBlocks,
+                existingGlossary = glossary,
+                settings = settings,
+                onStatusMessage = onStatusMessage
+            )
+        }
+    }
+
+    suspend fun fetchEnraiModels(apiKey: String): Result<List<String>> = runCatching {
+        translationEngine.fetchEnraiModels(apiKey)
+    }
+
+    fun startBatchTranslation(
+        jobId: Long,
+        settings: AppSettings,
+        retryFailedOnly: Boolean,
+        overwriteEdited: Boolean
+    ) {
+        if (_translationState.value.isRunning) return
+
+        activeTranslationJob = repoScope.launch {
+            val jobWithPages = dao.getJobWithPages(jobId) ?: return@launch
+            val allPages = jobWithPages.pages.sortedBy { it.pageIndex }
+            val candidatePages = allPages.filter { page ->
+                if (page.status != PageStatus.DONE.name) return@filter false
+                val ocr = processor.deserializeOcrBlocks(page.ocrBlocksJson)
+                if (ocr.isEmpty()) return@filter false
+                if (retryFailedOnly) {
+                    val st = runCatching { PageTranslationStatus.valueOf(page.pageTranslationStatus) }
+                        .getOrDefault(PageTranslationStatus.NONE)
+                    st == PageTranslationStatus.FAILED || st == PageTranslationStatus.NONE || st == PageTranslationStatus.PENDING
+                } else {
+                    true
+                }
+            }
+
+            if (candidatePages.isEmpty()) {
+                _translationState.value = TranslationBatchState(
+                    activeJobId = jobId,
+                    isRunning = false,
+                    statusBanner = "Tidak ada halaman dengan teks OCR untuk diterjemahkan.",
+                    donePages = 0,
+                    totalPages = 0
+                )
+                return@launch
+            }
+
+            for (p in candidatePages) {
+                dao.updatePageTranslationStatus(p.id, PageTranslationStatus.PENDING.name, null)
+            }
+
+            val glossary = dao.getGlossaryForJob(jobId)
+            val total = candidatePages.size
+            var doneInRun = 0
+            dao.updateJobTranslationProgress(
+                jobId = jobId,
+                status = JobTranslationStatus.RUNNING.name,
+                translatedPages = allPages.count { it.pageTranslationStatus == PageTranslationStatus.DONE.name }
+            )
+
+            _translationState.value = TranslationBatchState(
+                activeJobId = jobId,
+                isRunning = true,
+                statusBanner = "Memulai terjemahan AI ($total halaman)...",
+                donePages = 0,
+                totalPages = total
+            )
+
+            val delayMs = run {
+                val configuredSec = settings.translationDelaySeconds
+                val minSec = if (settings.translationProvider == TranslationProvider.ENRAI) maxOf(configuredSec, 4) else configuredSec
+                minSec * 1000L
+            }
+
+            try {
+                for ((idx, pageItem) in candidatePages.withIndex()) {
+                    val freshPage = dao.getPageById(pageItem.id) ?: continue
+                    val ocrBlocks = processor.deserializeOcrBlocks(freshPage.ocrBlocksJson)
+                    val existingLayers = processor.deserializeTextLayers(freshPage.textLayersJson)
+                    val prevLines = collectPreviousPageLines(jobId, freshPage.pageIndex)
+
+                    dao.updatePageTranslationStatus(freshPage.id, PageTranslationStatus.TRANSLATING.name, null)
+                    _translationState.value = _translationState.value.copy(
+                        statusBanner = "Menerjemahkan hal. ${freshPage.pageIndex + 1} (${idx + 1}/$total)...",
+                        donePages = doneInRun
+                    )
+
+                    try {
+                        val updatedLayers = translationEngine.translatePage(
+                            page = freshPage,
+                            ocrBlocks = ocrBlocks,
+                            existingLayers = existingLayers,
+                            glossary = glossary,
+                            previousLines = prevLines,
+                            settings = settings,
+                            overwriteEdited = overwriteEdited,
+                            onStatusMessage = { msg ->
+                                _translationState.value = _translationState.value.copy(statusBanner = msg)
+                            }
+                        )
+                        val layersJson = processor.serializeTextLayers(updatedLayers)
+                        dao.updatePageTranslationResult(
+                            pageId = freshPage.id,
+                            textLayersJson = layersJson,
+                            status = PageTranslationStatus.DONE.name,
+                            error = null
+                        )
+                        doneInRun++
+                        val totalTranslatedInJob = dao.getPagesForJob(jobId)
+                            .count { it.pageTranslationStatus == PageTranslationStatus.DONE.name }
+                        dao.updateJobTranslationProgress(
+                            jobId = jobId,
+                            status = JobTranslationStatus.RUNNING.name,
+                            translatedPages = totalTranslatedInJob
+                        )
+                        _translationState.value = _translationState.value.copy(donePages = doneInRun)
+                    } catch (e: RateLimitExceededException) {
+                        dao.updatePageTranslationStatus(
+                            freshPage.id,
+                            PageTranslationStatus.FAILED.name,
+                            e.message
+                        )
+                        val totalTranslatedInJob = dao.getPagesForJob(jobId)
+                            .count { it.pageTranslationStatus == PageTranslationStatus.DONE.name }
+                        dao.updateJobTranslationProgress(
+                            jobId = jobId,
+                            status = JobTranslationStatus.PAUSED_RATE_LIMIT.name,
+                            translatedPages = totalTranslatedInJob
+                        )
+                        _translationState.value = TranslationBatchState(
+                            activeJobId = jobId,
+                            isRunning = false,
+                            statusBanner = e.message ?: "Batas rate API tercapai. Terjemahan dijeda.",
+                            isRateLimitedStop = true,
+                            donePages = doneInRun,
+                            totalPages = total
+                        )
+                        return@launch
+                    } catch (e: CancellationException) {
+                        dao.updatePageTranslationStatus(freshPage.id, PageTranslationStatus.NONE.name, null)
+                        throw e
+                    } catch (e: Exception) {
+                        val msg = e.localizedMessage ?: e.message ?: "Gagal menerjemahkan halaman"
+                        dao.updatePageTranslationStatus(freshPage.id, PageTranslationStatus.FAILED.name, msg)
+                    }
+
+                    if (idx < candidatePages.lastIndex && delayMs > 0L) {
+                        _translationState.value = _translationState.value.copy(
+                            statusBanner = "Jeda ${delayMs / 1000} detik sebelum halaman berikutnya..."
+                        )
+                        delay(delayMs)
+                    }
+                }
+
+                val latestPages = dao.getPagesForJob(jobId)
+                val failedCount = latestPages.count { it.pageTranslationStatus == PageTranslationStatus.FAILED.name }
+                val totalTranslatedInJob = latestPages.count { it.pageTranslationStatus == PageTranslationStatus.DONE.name }
+                val finalStatus = if (failedCount > 0) {
+                    JobTranslationStatus.PARTIAL_FAILED
+                } else {
+                    JobTranslationStatus.DONE
+                }
+                dao.updateJobTranslationProgress(jobId, finalStatus.name, totalTranslatedInJob)
+
+                _translationState.value = TranslationBatchState(
+                    activeJobId = jobId,
+                    isRunning = false,
+                    statusBanner = if (failedCount == 0) {
+                        "Terjemahan AI selesai! $doneInRun halaman berhasil."
+                    } else {
+                        "$doneInRun selesai, $failedCount halaman gagal. Ketuk 'Ulangi Gagal' untuk mencoba lagi."
+                    },
+                    donePages = doneInRun,
+                    totalPages = total
+                )
+            } catch (_: CancellationException) {
+                val totalTranslatedInJob = dao.getPagesForJob(jobId)
+                    .count { it.pageTranslationStatus == PageTranslationStatus.DONE.name }
+                dao.updateJobTranslationProgress(jobId, JobTranslationStatus.CANCELLED.name, totalTranslatedInJob)
+                _translationState.value = TranslationBatchState(
+                    activeJobId = jobId,
+                    isRunning = false,
+                    statusBanner = "Terjemahan AI dibatalkan.",
+                    donePages = doneInRun,
+                    totalPages = total
+                )
+            }
+        }
+    }
+
+    fun cancelBatchTranslation() {
+        activeTranslationJob?.cancel()
+        activeTranslationJob = null
+    }
+
+    suspend fun translateSinglePage(
+        pageId: Long,
+        settings: AppSettings,
+        overwriteEdited: Boolean,
+        onStatusMessage: (String) -> Unit
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            val page = dao.getPageById(pageId)
+                ?: throw IllegalStateException("Halaman tidak ditemukan.")
+            val ocrBlocks = processor.deserializeOcrBlocks(page.ocrBlocksJson)
+            if (ocrBlocks.isEmpty()) {
+                throw IllegalStateException("Tidak ada blok teks OCR pada halaman ini.")
+            }
+            val existingLayers = processor.deserializeTextLayers(page.textLayersJson)
+            val glossary = dao.getGlossaryForJob(page.jobId)
+            val prevLines = collectPreviousPageLines(page.jobId, page.pageIndex)
+
+            dao.updatePageTranslationStatus(page.id, PageTranslationStatus.TRANSLATING.name, null)
+            try {
+                val updated = translationEngine.translatePage(
+                    page = page,
+                    ocrBlocks = ocrBlocks,
+                    existingLayers = existingLayers,
+                    glossary = glossary,
+                    previousLines = prevLines,
+                    settings = settings,
+                    overwriteEdited = overwriteEdited,
+                    onStatusMessage = onStatusMessage
+                )
+                dao.updatePageTranslationResult(
+                    pageId = page.id,
+                    textLayersJson = processor.serializeTextLayers(updated),
+                    status = PageTranslationStatus.DONE.name,
+                    error = null
+                )
+                val jobPages = dao.getPagesForJob(page.jobId)
+                val doneCount = jobPages.count { it.pageTranslationStatus == PageTranslationStatus.DONE.name }
+                val jobStatus = if (doneCount > 0) JobTranslationStatus.DONE.name else JobTranslationStatus.NONE.name
+                dao.updateJobTranslationProgress(page.jobId, jobStatus, doneCount)
+            } catch (e: Exception) {
+                val msg = e.localizedMessage ?: e.message ?: "Gagal menerjemahkan halaman."
+                dao.updatePageTranslationStatus(page.id, PageTranslationStatus.FAILED.name, msg)
+                throw e
+            }
+        }
+    }
+
+    suspend fun retranslateSingleBlock(
+        pageId: Long,
+        blockId: String,
+        settings: AppSettings,
+        onStatusMessage: (String) -> Unit
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            val page = dao.getPageById(pageId)
+                ?: throw IllegalStateException("Halaman tidak ditemukan.")
+            val ocrBlocks = processor.deserializeOcrBlocks(page.ocrBlocksJson)
+            val targetBlock = ocrBlocks.firstOrNull { it.id == blockId }
+                ?: throw IllegalStateException("Blok OCR tidak ditemukan.")
+            val existingLayers = processor.deserializeTextLayers(page.textLayersJson)
+            val glossary = dao.getGlossaryForJob(page.jobId)
+            val prevLines = collectPreviousPageLines(page.jobId, page.pageIndex)
+
+            val updated = translationEngine.retranslateSingleBlock(
+                page = page,
+                targetBlock = targetBlock,
+                allOcrBlocks = ocrBlocks,
+                existingLayers = existingLayers,
+                glossary = glossary,
+                previousLines = prevLines,
+                settings = settings,
+                onStatusMessage = onStatusMessage
+            )
+            dao.updatePageTranslationResult(
+                pageId = page.id,
+                textLayersJson = processor.serializeTextLayers(updated),
+                status = PageTranslationStatus.DONE.name,
+                error = null
+            )
+        }
+    }
+
+    private suspend fun collectPreviousPageLines(jobId: Long, currentPageIndex: Int): List<String> {
+        val jobPages = dao.getPagesForJob(jobId).sortedBy { it.pageIndex }
+        val prevPage = jobPages.lastOrNull { it.pageIndex < currentPageIndex } ?: return emptyList()
+        val prevLayers = processor.deserializeTextLayers(prevPage.textLayersJson)
+        return prevLayers
+            .map { it.text.trim() }
+            .filter { it.isNotBlank() }
+            .takeLast(5)
     }
 
     suspend fun toggleBlockAndRecompose(

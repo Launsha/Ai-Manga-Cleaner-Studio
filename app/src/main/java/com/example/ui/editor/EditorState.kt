@@ -10,6 +10,7 @@ import com.example.data.model.DetectedTextBlock
 import com.example.data.model.OcrBlock
 import com.example.data.model.TextAlignOption
 import com.example.data.model.TextLayer
+import com.example.data.model.TranslationLayerStatus
 import com.example.domain.pipeline.MangaTextExporter
 import java.util.UUID
 import kotlin.math.hypot
@@ -57,10 +58,29 @@ class EditorController(
     private var precisionHoldActive = false
     private var lastNudgeTimestampMs = 0L
     private var lastNudgeLayerId: String? = null
+    private var lastPersistedSnapshot: List<TextLayer> = initialLayers
+
+    private fun persistNow(updated: List<TextLayer>) {
+        lastPersistedSnapshot = updated
+        onPersistLayers(updated)
+    }
+
+    fun syncFromExternal(externalLayers: List<TextLayer>) {
+        if (externalLayers == layers || externalLayers == lastPersistedSnapshot) return
+        if (layers.isNotEmpty() && externalLayers.isNotEmpty()) {
+            pushSnapshot(layers)
+        }
+        layers = externalLayers
+        lastPersistedSnapshot = externalLayers
+        if (selectedLayerId == null || layers.none { it.id == selectedLayerId }) {
+            selectedLayerId = layers.firstOrNull()?.id
+        }
+    }
 
     fun syncFromExternalIfEmpty(externalLayers: List<TextLayer>) {
         if (layers.isEmpty() && undoStack.isEmpty() && externalLayers.isNotEmpty()) {
             layers = externalLayers
+            lastPersistedSnapshot = externalLayers
             selectedLayerId = externalLayers.firstOrNull()?.id
         }
     }
@@ -103,7 +123,7 @@ class EditorController(
     fun endGestureMutation() {
         if (gestureSnapshotTaken) {
             gestureSnapshotTaken = false
-            onPersistLayers(layers)
+            persistNow(layers)
         }
     }
 
@@ -141,7 +161,7 @@ class EditorController(
         if (precisionHoldActive) {
             precisionHoldActive = false
             lastNudgeTimestampMs = System.currentTimeMillis()
-            onPersistLayers(layers)
+            persistNow(layers)
         }
     }
 
@@ -234,7 +254,7 @@ class EditorController(
         pushSnapshot(layers)
         layers = newLayers
         selectedLayerId = newSelectedId
-        onPersistLayers(layers)
+        persistNow(layers)
     }
 
     fun addEmptyLayer(defaultFontKey: String): TextLayer {
@@ -261,6 +281,7 @@ class EditorController(
             id = UUID.randomUUID().toString(),
             text = "",
             originalText = block.text,
+            sourceBlockId = block.id,
             x = x,
             y = y,
             width = w,
@@ -275,6 +296,26 @@ class EditorController(
         val id = selectedLayerId ?: return
         val updated = layers.map { if (it.id == id) transform(it) else it }
         commitMutation(updated, id)
+    }
+
+    fun updateSelectedLayerText(newText: String) {
+        updateSelectedLayer { cur ->
+            val nextStatus = when {
+                cur.aiGenerated -> {
+                    if (newText.trim() == cur.aiOriginalText?.trim()) {
+                        TranslationLayerStatus.DONE
+                    } else {
+                        TranslationLayerStatus.EDITED
+                    }
+                }
+                newText.isNotBlank() -> TranslationLayerStatus.EDITED
+                else -> cur.translationStatus
+            }
+            cur.copy(
+                text = newText,
+                translationStatus = nextStatus
+            )
+        }
     }
 
     fun duplicateSelected() {
@@ -324,7 +365,7 @@ class EditorController(
             selectedLayerId = layers.lastOrNull()?.id
         }
         refreshHistoryFlags()
-        onPersistLayers(layers)
+        persistNow(layers)
     }
 
     fun redo() {
@@ -336,11 +377,11 @@ class EditorController(
             selectedLayerId = layers.lastOrNull()?.id
         }
         refreshHistoryFlags()
-        onPersistLayers(layers)
+        persistNow(layers)
     }
 
     fun flushSave() {
-        onPersistLayers(layers)
+        persistNow(layers)
     }
 }
 

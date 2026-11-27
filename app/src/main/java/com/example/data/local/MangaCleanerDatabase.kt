@@ -8,8 +8,8 @@ import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 
 @Database(
-    entities = [CleanJob::class, PageResult::class],
-    version = 4,
+    entities = [CleanJob::class, PageResult::class, GlossaryEntry::class],
+    version = 5,
     exportSchema = false
 )
 abstract class MangaCleanerDatabase : RoomDatabase() {
@@ -47,6 +47,36 @@ abstract class MangaCleanerDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_4_5 = object : Migration(4, 5) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "ALTER TABLE clean_jobs ADD COLUMN translationStatus TEXT NOT NULL DEFAULT 'NONE'"
+                )
+                db.execSQL(
+                    "ALTER TABLE clean_jobs ADD COLUMN translatedPages INTEGER NOT NULL DEFAULT 0"
+                )
+                db.execSQL(
+                    "ALTER TABLE page_results ADD COLUMN pageTranslationStatus TEXT NOT NULL DEFAULT 'NONE'"
+                )
+                db.execSQL(
+                    "ALTER TABLE page_results ADD COLUMN translationError TEXT"
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS glossary (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        jobId INTEGER NOT NULL,
+                        sourceTerm TEXT NOT NULL,
+                        targetTerm TEXT NOT NULL,
+                        note TEXT NOT NULL,
+                        FOREIGN KEY(jobId) REFERENCES clean_jobs(id) ON DELETE CASCADE
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_glossary_jobId ON glossary(jobId)")
+            }
+        }
+
         fun getInstance(context: Context): MangaCleanerDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -54,7 +84,7 @@ abstract class MangaCleanerDatabase : RoomDatabase() {
                     MangaCleanerDatabase::class.java,
                     "mangacleaner.db"
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
                     .fallbackToDestructiveMigrationOnDowngrade(true)
                     .build()
                     .also { INSTANCE = it }

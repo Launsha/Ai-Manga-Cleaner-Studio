@@ -55,4 +55,36 @@ interface MangaCleanerDao {
 
     @Query("SELECT * FROM page_results WHERE jobId = :jobId ORDER BY pageIndex ASC, id ASC")
     suspend fun getPagesForJob(jobId: Long): List<PageResult>
+
+    @Query("UPDATE clean_jobs SET translationStatus = :status, translatedPages = :translatedPages WHERE id = :jobId")
+    suspend fun updateJobTranslationProgress(jobId: Long, status: String, translatedPages: Int)
+
+    @Query("UPDATE page_results SET pageTranslationStatus = :status, translationError = :error WHERE id = :pageId")
+    suspend fun updatePageTranslationStatus(pageId: Long, status: String, error: String?)
+
+    @Query("UPDATE page_results SET textLayersJson = :textLayersJson, pageTranslationStatus = :status, translationError = :error WHERE id = :pageId")
+    suspend fun updatePageTranslationResult(
+        pageId: Long,
+        textLayersJson: String,
+        status: String,
+        error: String?
+    )
+
+    @Query("SELECT * FROM glossary WHERE jobId = :jobId ORDER BY id ASC")
+    fun observeGlossaryForJob(jobId: Long): Flow<List<GlossaryEntry>>
+
+    @Query("SELECT * FROM glossary WHERE jobId = :jobId ORDER BY id ASC")
+    suspend fun getGlossaryForJob(jobId: Long): List<GlossaryEntry>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertGlossaryEntry(entry: GlossaryEntry): Long
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertGlossaryEntries(entries: List<GlossaryEntry>): List<Long>
+
+    @Update
+    suspend fun updateGlossaryEntry(entry: GlossaryEntry)
+
+    @Query("DELETE FROM glossary WHERE id = :entryId")
+    suspend fun deleteGlossaryEntry(entryId: Long)
 }

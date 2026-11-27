@@ -59,8 +59,10 @@ import com.example.ui.MangaCleanerViewModel
 import com.example.ui.screens.CleanScreen
 import com.example.ui.screens.CompareScreen
 import com.example.ui.screens.EditorScreen
+import com.example.ui.screens.GlossaryScreen
 import com.example.ui.screens.HistoryScreen
 import com.example.ui.screens.ReaderScreen
+import com.example.ui.screens.ReviewScreen
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.theme.MangaBackground
 import com.example.ui.theme.MangaCleanerTheme
@@ -76,6 +78,8 @@ object Routes {
     const val COMPARE = "bandingkan/{pageId}"
     const val EDITOR = "editor/{pageId}"
     const val READER = "baca/{jobId}?pageId={pageId}"
+    const val REVIEW = "tinjau/{jobId}?pageId={pageId}"
+    const val GLOSSARY = "glosarium/{jobId}"
 
     fun compareRoute(pageId: Long) = "bandingkan/$pageId"
     fun editorRoute(pageId: Long) = "editor/$pageId"
@@ -83,6 +87,11 @@ object Routes {
         val focus = pageId ?: -1L
         return "baca/$jobId?pageId=$focus"
     }
+    fun reviewRoute(jobId: Long, pageId: Long? = null): String {
+        val focus = pageId ?: -1L
+        return "tinjau/$jobId?pageId=$focus"
+    }
+    fun glossaryRoute(jobId: Long) = "glosarium/$jobId"
 }
 
 private data class BottomNavTab(
@@ -126,6 +135,12 @@ fun MangaCleanerApp(
     val editorFonts by viewModel.editorFonts.collectAsStateWithLifecycle()
     val googleFontNotice by viewModel.googleFontNotice.collectAsStateWithLifecycle()
     val isExportingTranslation by viewModel.isExportingTranslation.collectAsStateWithLifecycle()
+    val translationBatchState by viewModel.translationState.collectAsStateWithLifecycle()
+    val translatingSinglePageId by viewModel.translatingSinglePageId.collectAsStateWithLifecycle()
+    val retranslatingBlockId by viewModel.retranslatingBlockId.collectAsStateWithLifecycle()
+    val isFetchingEnraiModels by viewModel.isFetchingEnraiModels.collectAsStateWithLifecycle()
+    val extractingGlossaryJobId by viewModel.extractingGlossaryJobId.collectAsStateWithLifecycle()
+    val proposedGlossaryPair by viewModel.proposedGlossaryTerms.collectAsStateWithLifecycle()
 
     LaunchedEffect(Unit) {
         viewModel.uiMessages.collect { msg ->
@@ -164,7 +179,9 @@ fun MangaCleanerApp(
     val isFullScreenRoute =
         currentDestination?.route?.startsWith("bandingkan") == true ||
             currentDestination?.route?.startsWith("editor") == true ||
-            currentDestination?.route?.startsWith("baca") == true
+            currentDestination?.route?.startsWith("baca") == true ||
+            currentDestination?.route?.startsWith("tinjau") == true ||
+            currentDestination?.route?.startsWith("glosarium") == true
 
     val sharePage: (List<String>) -> Unit = { paths ->
         val intent = viewModel.buildShareIntent(paths)
@@ -309,6 +326,8 @@ fun MangaCleanerApp(
                     composable(Routes.HISTORY) {
                         HistoryScreen(
                             jobs = historyJobs,
+                            translationBatchState = translationBatchState,
+                            estimateBatchTranslation = viewModel::estimateBatchTranslation,
                             onOpenCompare = { pageId ->
                                 navController.navigate(Routes.compareRoute(pageId))
                             },
@@ -318,6 +337,14 @@ fun MangaCleanerApp(
                             onOpenReader = { jobId ->
                                 navController.navigate(Routes.readerRoute(jobId))
                             },
+                            onOpenReview = { jobId ->
+                                navController.navigate(Routes.reviewRoute(jobId))
+                            },
+                            onOpenGlossary = { jobId ->
+                                navController.navigate(Routes.glossaryRoute(jobId))
+                            },
+                            onStartBatchTranslation = viewModel::startBatchTranslation,
+                            onCancelBatchTranslation = viewModel::cancelBatchTranslation,
                             onLoadInCleaner = { job ->
                                 viewModel.openJobInCleaner(job)
                                 navController.navigate(Routes.CLEAN) {
@@ -347,10 +374,21 @@ fun MangaCleanerApp(
                     composable(Routes.SETTINGS) {
                         SettingsScreen(
                             settings = settings,
+                            isFetchingEnraiModels = isFetchingEnraiModels,
                             onSaveApiKey = viewModel::saveApiKey,
                             onSaveGeminiModel = viewModel::saveGeminiModel,
                             onSelectDefaultMode = viewModel::saveDefaultMode,
-                            onSelectMaxImageSize = viewModel::saveMaxImageSize
+                            onSelectMaxImageSize = viewModel::saveMaxImageSize,
+                            onSelectTranslationProvider = viewModel::saveTranslationProvider,
+                            onSelectSourceLanguage = viewModel::saveSourceLanguage,
+                            onSaveTargetLanguage = viewModel::saveTargetLanguage,
+                            onSelectTranslationTone = viewModel::saveTranslationTone,
+                            onSelectReadingOrder = viewModel::saveReadingOrder,
+                            onToggleSendImageForTranslation = viewModel::saveSendImageForTranslation,
+                            onSaveTranslationDelaySeconds = viewModel::saveTranslationDelaySeconds,
+                            onSaveEnraiApiKey = viewModel::saveEnraiApiKey,
+                            onSaveEnraiModel = viewModel::saveEnraiModel,
+                            onFetchEnraiModels = { draftKey -> viewModel.fetchEnraiModels(draftKey) }
                         )
                     }
 
@@ -391,21 +429,31 @@ fun MangaCleanerApp(
                         val page by pageFlow.collectAsStateWithLifecycle(initialValue = null)
                         val ocrBlocks = remember(page?.ocrBlocksJson) { viewModel.parseOcrBlocks(page) }
                         val detectedBlocks = remember(page?.blocksJson) { viewModel.parseBlocks(page) }
-                        val initialLayers = remember(page?.id) { viewModel.parseTextLayers(page) }
+                        val externalLayers = remember(page?.id, page?.textLayersJson) {
+                            viewModel.parseTextLayers(page)
+                        }
 
                         EditorScreen(
                             page = page,
-                            initialLayers = initialLayers,
+                            initialLayers = externalLayers,
                             ocrBlocks = ocrBlocks,
                             detectedBlocks = detectedBlocks,
                             fonts = editorFonts,
                             googleFontNotice = googleFontNotice,
                             fontManager = viewModel.fontManager,
                             isExporting = isExportingTranslation,
+                            isTranslatingAi = translatingSinglePageId == pageId,
                             onPersistLayers = viewModel::autosaveTextLayers,
                             onImportFont = viewModel::importCustomFont,
                             onExportCurrentPage = viewModel::exportTranslatedPage,
                             onExportAllEditedPages = viewModel::exportAllEditedPagesInJob,
+                            onTranslateCurrentPage = viewModel::translateSinglePage,
+                            onOpenReview = { jobId, focusPageId ->
+                                navController.navigate(Routes.reviewRoute(jobId, focusPageId))
+                            },
+                            onOpenGlossary = { jobId ->
+                                navController.navigate(Routes.glossaryRoute(jobId))
+                            },
                             onOpenReader = { jobId, focusPageId ->
                                 navController.navigate(Routes.readerRoute(jobId, focusPageId))
                             },
@@ -434,6 +482,83 @@ fun MangaCleanerApp(
                             fontManager = viewModel.fontManager,
                             parseLayers = { p -> viewModel.parseTextLayers(p) },
                             onSaveScrollPosition = viewModel::saveReaderScrollPosition,
+                            onBack = { navController.popBackStack() }
+                        )
+                    }
+
+                    composable(
+                        route = Routes.REVIEW,
+                        arguments = listOf(
+                            navArgument("jobId") { type = NavType.LongType },
+                            navArgument("pageId") {
+                                type = NavType.LongType
+                                defaultValue = -1L
+                            }
+                        )
+                    ) { backStackEntry ->
+                        val jobId = backStackEntry.arguments?.getLong("jobId") ?: -1L
+                        val focusPageId = backStackEntry.arguments?.getLong("pageId")?.takeIf { it > 0L }
+                        val jobFlow = remember(jobId) { viewModel.observeJob(jobId) }
+                        val jobWithPages by jobFlow.collectAsStateWithLifecycle(initialValue = null)
+
+                        ReviewScreen(
+                            jobWithPages = jobWithPages,
+                            initialFocusPageId = focusPageId,
+                            translationBatchState = translationBatchState,
+                            translatingSinglePageId = translatingSinglePageId,
+                            retranslatingBlockId = retranslatingBlockId,
+                            fontManager = viewModel.fontManager,
+                            parseOcrBlocks = { p -> viewModel.parseOcrBlocks(p) },
+                            sortOcrBlocks = { blocks -> viewModel.sortOcrBlocks(blocks) },
+                            parseTextLayers = { p -> viewModel.parseTextLayers(p) },
+                            estimateBatchTranslation = viewModel::estimateBatchTranslation,
+                            onUpdateBlockText = viewModel::updateReviewBlockText,
+                            onRetranslateBlock = viewModel::retranslateSingleBlock,
+                            onRestoreAiText = viewModel::restoreAiTextForBlock,
+                            onTranslateSinglePage = viewModel::translateSinglePage,
+                            onStartBatchTranslation = viewModel::startBatchTranslation,
+                            onCancelBatchTranslation = viewModel::cancelBatchTranslation,
+                            onOpenEditor = { pageId ->
+                                navController.navigate(Routes.editorRoute(pageId))
+                            },
+                            onOpenGlossary = { targetJobId ->
+                                navController.navigate(Routes.glossaryRoute(targetJobId))
+                            },
+                            onBack = { navController.popBackStack() }
+                        )
+                    }
+
+                    composable(
+                        route = Routes.GLOSSARY,
+                        arguments = listOf(navArgument("jobId") { type = NavType.LongType })
+                    ) { backStackEntry ->
+                        val jobId = backStackEntry.arguments?.getLong("jobId") ?: -1L
+                        val glossaryFlow = remember(jobId) { viewModel.observeGlossary(jobId) }
+                        val entries by glossaryFlow.collectAsStateWithLifecycle(initialValue = emptyList())
+                        val proposedTerms = if (proposedGlossaryPair?.first == jobId) {
+                            proposedGlossaryPair?.second.orEmpty()
+                        } else {
+                            emptyList()
+                        }
+
+                        GlossaryScreen(
+                            jobId = jobId,
+                            entries = entries,
+                            proposedTerms = proposedTerms,
+                            isExtracting = extractingGlossaryJobId == jobId,
+                            onAddTerm = { source, target, note ->
+                                viewModel.addGlossaryTerm(jobId, source, target, note)
+                            },
+                            onUpdateTerm = viewModel::updateGlossaryTerm,
+                            onDeleteTerm = viewModel::deleteGlossaryTerm,
+                            onExtractTerms = { viewModel.extractGlossaryTerms(jobId) },
+                            onConfirmProposal = { term ->
+                                viewModel.confirmProposedGlossaryTerm(jobId, term)
+                            },
+                            onDismissProposal = { term ->
+                                viewModel.dismissProposedGlossaryTerm(jobId, term)
+                            },
+                            onClearProposals = viewModel::clearProposedGlossaryTerms,
                             onBack = { navController.popBackStack() }
                         )
                     }
